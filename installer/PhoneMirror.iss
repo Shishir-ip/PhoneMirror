@@ -1,6 +1,6 @@
 ; PhoneMirror installer script (Inno Setup)
 #define MyAppName "PhoneMirror"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Shishir"
 #define MyAppURL "https://github.com/Shishir-ip/PhoneMirror"
 #define MyAppExeName "PhoneMirror.exe"

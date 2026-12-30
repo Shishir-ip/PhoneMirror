@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QLabel, QPush
                                QComboBox, QLineEdit, QColorDialog, QFileDialog, QInputDialog)
 
 APP_NAME = "PhoneMirror"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 DEVELOPER = "Shishir"
 GITHUB_OWNER = "Shishir-ip"
 GITHUB_REPO = "PhoneMirror"
@@ -34,6 +34,7 @@ U32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_i
 U32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
 U32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
 U32.IsIconic.argtypes = [wintypes.HWND]
+U32.IsZoomed.argtypes = [wintypes.HWND]
 U32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 U32.SetForegroundWindow.argtypes = [wintypes.HWND]
 U32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
@@ -49,6 +50,10 @@ U32.GetWindowLongPtrW.restype = ctypes.c_void_p
 U32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
 U32.SetWindowLongPtrW.restype = ctypes.c_void_p
 U32.IsWindow.argtypes = [wintypes.HWND]
+U32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+U32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+U32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+U32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
@@ -98,6 +103,26 @@ def base_dir():
 BASE = base_dir()
 ADB = os.path.join(BASE, "adb.exe")
 SCRCPY = os.path.join(BASE, "scrcpy.exe")
+
+# DeX uses a real Android launcher on the virtual display so the tablet home has
+# a wallpaper, an app dock and a swipe-up app drawer (the bare AOSP secondary
+# launcher renders blank on many OEM builds). Fossify Home is small, open-source
+# and works on secondary displays without becoming the phone's default home.
+DEX_LAUNCHER_PKG = "org.fossify.home"
+DEX_LAUNCHER_ACT = "org.fossify.home/.activities.SplashActivity.Green"
+DEX_LAUNCHER_MAIN = "org.fossify.home/.activities.MainActivity"
+
+def launcher_apk():
+    if getattr(sys, "frozen", False):
+        p = os.path.join(sys._MEIPASS, "launcher", "fossify_home.apk")
+        return p if os.path.exists(p) else ""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(here, "launcher", "fossify_home.apk"),
+                 os.path.join(here, "bundle", "launcher", "fossify_home.apk"),
+                 os.path.join(here, "fossify_home.apk")):
+        if os.path.exists(cand):
+            return cand
+    return ""
 
 ACCENT_DEFAULT = "#3ddc84"
 ACCENT = ACCENT_DEFAULT
@@ -650,6 +675,12 @@ class PhoneWindow(QObject):
         self._kb_hook = None
         self._kb_cb = None
         self._vd_id = None          # virtual-display id (DeX), parsed from scrcpy output
+        self._dex_setup_done = False
+        self._dex_watch_t = 0.0     # next launcher-watchdog check (DeX)
+        self._dex_fixing = False    # a watchdog re-launch is in flight
+        self._dex_left_at = None    # when the cursor last left the DeX window (auto-hide)
+        self._dex_style = None      # saved window style for DeX fullscreen restore
+        self._dex_norm_rect = None
         self._t_launch = time.time()
         self.title = f"PhoneMirror_{serial}_{os.getpid()}"
         self.model = display_name(serial, info)
@@ -772,12 +803,13 @@ class PhoneWindow(QObject):
         self.b_pin.setFixedSize(36, 36); self.b_pin.setCursor(Qt.PointingHandCursor)
         self.b_pin.clicked.connect(self.toggle_pin)
         bl.addWidget(self.b_pin, 0, Qt.AlignHCenter)
-        self._hw(bl, "\u23fb", "Power / wake screen", self.act_power, "#ff6b6b")
+        self.b_power = self._hw(bl, "\u23fb", "Power / wake screen", self.act_power, "#ff6b6b")
         self._hw(bl, "+", "Volume up", lambda: self.key(24))
         self._hw(bl, "\u2212", "Volume down", lambda: self.key(25))
         self._hw(bl, "\u25c1", "Back", lambda: self.nav(4))
         self._hw(bl, "\u25cb", "Home", lambda: self.nav(3))
-        self._hw(bl, "\u25a1", "Recent apps", lambda: self.nav(187))
+        self._hw(bl, "\u25a1", "Recent apps",
+                 lambda: self._dex_show_recents() if self.mode == "dex" else self.nav(187))
         self.b_rotate = self._hw(bl, "\u27f3", "Rotate screen", self.act_rotate)
         if self.mode == "dex":
             # the virtual tablet display is fixed landscape; rotating the phone
@@ -788,10 +820,6 @@ class PhoneWindow(QObject):
         self.b_screen.clicked.connect(self.act_screen)
         bl.addWidget(self.b_screen, 0, Qt.AlignHCenter)
         self._sync_screen_btn()
-        if self.mode == "dex":
-            # screen-off toggles the phone's physical panel; in DeX the phone is
-            # left free for other tasks, so this control doesn't apply here
-            self.b_screen.hide()
         self.b_audio = QToolButton(); self.b_audio.setFixedSize(36, 36)
         self.b_audio.setCursor(Qt.PointingHandCursor)
         self.b_audio.clicked.connect(self.act_audio)
@@ -802,11 +830,28 @@ class PhoneWindow(QObject):
         self.b_apk.setCursor(Qt.PointingHandCursor)
         self.b_apk.clicked.connect(self.act_install_apk)
         bl.addWidget(self.b_apk, 0, Qt.AlignHCenter)
-        self._hw_buttons = [self.b_pin, self.b_screen, self.b_audio, self.b_apk] + self._hw_list
+        # explicit close/stop control in the nav bar (DeX hides the mirror pill,
+        # so give it a discoverable way to end the session from the bar too)
+        self.b_stop = QToolButton(); self.b_stop.setText("\u2715"); self.b_stop.setFixedSize(36, 36)
+        self.b_stop.setToolTip("Stop and close this DeX window")
+        self.b_stop.setCursor(Qt.PointingHandCursor)
+        self.b_stop.setStyleSheet("QToolButton { color: #ff6b6b; }")
+        self.b_stop.clicked.connect(self.close)
+        bl.addWidget(self.b_stop, 0, Qt.AlignHCenter)
+        if self.mode != "dex":
+            self.b_stop.hide()
+        self._hw_buttons = [self.b_pin, self.b_screen, self.b_audio, self.b_apk, self.b_stop] + self._hw_list
         self.bar.layout().activate()
         self.bar.setFixedWidth(52)
         self.bar.setFixedHeight(self.bar.sizeHint().height())
         self.bar.hide()
+        if self.mode == "dex":
+            # volume acts on the physical phone, which DeX leaves free for other
+            # tasks; keep power (toggles the phone panel, DeX stays alive) plus
+            # the tablet navigation + window controls here
+            for b in self._hw_list[1:3]:
+                b.hide()
+            self.b_power.setToolTip("Power: toggle the phone screen — DeX keeps running")
 
         # status pill
         self.status = QLabel(None, Qt.FramelessWindowHint | Qt.Tool)
@@ -833,7 +878,13 @@ class PhoneWindow(QObject):
         self._mv_last = None
         self._hook_cb = HOOKPROC(self._mouse_hook)
         self._move_cursor = U32.LoadCursorW(None, 32646)  # IDC_SIZEALL
-        self._hook = U32.SetWindowsHookExW(14, self._hook_cb, None, 0)
+        # The border-drag / Alt+drag move hook is only for the borderless mirror
+        # window. DeX is a native decorated window: Windows already handles moving
+        # (title bar), resizing (edges/corners) and the min/max/close buttons. The
+        # hook would swallow those native clicks, so it must NOT be installed here.
+        self._hook = None
+        if self.mode != "dex":
+            self._hook = U32.SetWindowsHookExW(14, self._hook_cb, None, 0)
         # customizable hotkeys (Settings -> Hotkeys), active while this mirror
         # is the foreground window
         self._kb_cb = HOOKPROC(self._kb_hook_fn)
@@ -866,10 +917,56 @@ class PhoneWindow(QObject):
         self.backdrop.setStyleSheet("background: #000;")
         self.backdrop.hide()
 
+        # DeX: a small floating toggle INSIDE the window's top-right corner. Tap it
+        # to expand the navigation bar (also inside). It appears while the mouse is
+        # over the window and auto-hides a moment after the cursor leaves.
+        self.dex_toggle = self._tool()
+        self.dex_toggle.setObjectName("dextoggle")
+        self.dex_toggle.setFixedSize(34, 34)
+        self.dex_toggle.setCursor(Qt.PointingHandCursor)
+        self.dex_toggle.setToolTip("Show / hide navigation buttons")
+        self.dex_toggle_lbl = QLabel("\u2630", self.dex_toggle)
+        self.dex_toggle_lbl.setGeometry(0, 0, 34, 34)
+        self.dex_toggle_lbl.setAlignment(Qt.AlignCenter)
+        self.dex_toggle_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.dex_toggle.mousePressEvent = lambda e: self.toggle_bar()
+        self.dex_toggle.hide()
+
+        # DeX "Recent apps" task-switcher: the system overview is bound to the
+        # phone's own display, so in DeX we show our own panel listing the apps
+        # running on the virtual tablet display; tapping one brings it forward.
+        self.recents_panel = self._tool()
+        self.recents_panel.setObjectName("recents")
+        self.recents_panel.setStyleSheet(f"""
+            QWidget#recents {{ background: #151b23; border: 1px solid {BORDER}; border-radius: 16px; }}
+            QLabel {{ color: {TEXT}; font-size: 13px; font-weight: 600; background: transparent; }}
+            QToolButton {{ background: {CARD2}; border: 1px solid {BORDER}; border-radius: 10px;
+                color: {TEXT}; font-size: 13px; padding: 8px 10px; text-align: left; }}
+            QToolButton:hover {{ border-color: {ACCENT}; background: #232c38; }}
+            QToolButton#reclose {{ background: transparent; border: none; color: {DIM};
+                font-size: 14px; padding: 2px; }}
+            QToolButton#reclose:hover {{ color: #ff6b6b; }}
+        """)
+        rv = QVBoxLayout(self.recents_panel); rv.setContentsMargins(10, 10, 10, 10); rv.setSpacing(6)
+        rh = QHBoxLayout(); rh.setSpacing(6)
+        rh.addWidget(QLabel("Recent apps"))
+        rh.addStretch(1)
+        reclose = QToolButton(); reclose.setObjectName("reclose"); reclose.setText("\u2715")
+        reclose.setFixedSize(22, 22); reclose.setCursor(Qt.PointingHandCursor)
+        reclose.setToolTip("Close recent apps")
+        reclose.clicked.connect(lambda: self._dex_hide_recents())
+        rh.addWidget(reclose)
+        rv.addLayout(rh)
+        self._recents_apps = QVBoxLayout(); self._recents_apps.setSpacing(6)
+        rv.addLayout(self._recents_apps)
+        self.recents_panel.setFixedWidth(220)
+        self._recents_on = False
+        self.recents_panel.hide()
+
         self._style_overlays()
         self.apply_appearance()
         self._launch()
-        self._set_status("Starting mirror\u2026")
+        self._set_status("Starting DeX\u2026" if self.mode == "dex" else "Starting mirror\u2026")
 
         self.t_find = QTimer(self); self.t_find.timeout.connect(self._find); self.t_find.start(120)
         self.t_place = QTimer(self); self.t_place.timeout.connect(self._place); self.t_place.start(150)
@@ -878,6 +975,9 @@ class PhoneWindow(QObject):
         self.t_orient = QTimer(self); self.t_orient.timeout.connect(self._poll_orient)
         if self.mode != "dex":
             self.t_orient.start(1200)
+        else:
+            self.t_dexhover = QTimer(self); self.t_dexhover.timeout.connect(self._dex_hover)
+            self.t_dexhover.start(180)
 
     # ---- scrcpy lifecycle ----
     def _launch(self):
@@ -887,19 +987,35 @@ class PhoneWindow(QObject):
         self._log = open(os.path.join(tempfile.gettempdir(),
                                     f"phonemirror_{safe_name(self.serial)}.log"), "ab")
         self._t_launch = time.time()
-        args = [SCRCPY, "-s", self.serial, f"--window-title={self.title}", "--stay-awake",
-                "--window-borderless", "--window-x=-32000", "--window-y=-32000"]
+        args = [SCRCPY, "-s", self.serial, f"--window-title={self.title}", "--stay-awake"]
         if self.mode == "dex":
+            # DeX behaves like a normal Windows app window: keep scrcpy's native
+            # title bar (min / max / close) and standard edge / corner resizing.
+            # No borderless, no forced geometry, no aspect lock, no rounded corners.
+            dpr = QApplication.primaryScreen().devicePixelRatio()
+            iw = int(self._geo.width() * dpr); ih = int(self._geo.height() * dpr)
+            args += [f"--window-x={int(self._geo.x() * dpr)}",
+                     f"--window-y={int(self._geo.y() * dpr)}"]
             # a second, invisible tablet display inside the phone. A real Android
-            # launcher (home + wallpaper + app drawer) auto-starts on it, apps run
+            # launcher (home + wallpaper + app drawer) is started on it, apps run
             # there in landscape tablet layout, and the phone's own screen stays free.
-            args.append("--new-display=1600x1000/240")
+            # 160 dpi keeps launcher / app icons at a normal tablet size (a higher
+            # density makes them render gigantic on this wide virtual display).
+            # --flex-display continuously resizes the virtual display to match the
+            # window, so maximizing / resizing fills the screen with NO black bars.
+            # With flex-display the display (and initial window) size comes from
+            # --new-display; --window-width/height are not allowed.
+            args.append(f"--new-display={iw}x{ih}/160")
+            args.append("--flex-display")
             # let apps fill the wide tablet screen even if they declare a fixed
             # phone orientation; the phone's own setting is restored on close.
             self._orig_fr = adb("shell", "settings", "get", "global",
                                 "force_resizable_activities", serial=self.serial, timeout=4).strip()
             adb("shell", "settings", "put", "global", "force_resizable_activities", "1",
                 serial=self.serial, timeout=4)
+        else:
+            # mirror mode: borderless phone-shaped window, positioned by the app
+            args += ["--window-borderless", "--window-x=-32000", "--window-y=-32000"]
         # phone mode: no audio forwarding, sound stays on the phone.
         # pc mode: scrcpy forwards audio to this PC (Android 11+ only;
         # older devices fall back to phone audio with a notice).
@@ -923,6 +1039,7 @@ class PhoneWindow(QObject):
                         m = re.search(rb"\(id=(\d+)\)", line)
                         if m:
                             self._vd_id = m.group(1).decode()
+                            QTimer.singleShot(0, self, self._dex_launcher_setup)
             except Exception:
                 pass
         threading.Thread(target=_reader, daemon=True).start()
@@ -934,6 +1051,11 @@ class PhoneWindow(QObject):
         self._ready_at = None
         self._tm = None
         self._hold_until = 0.0
+        if self.mode == "dex":
+            # a relaunch creates a NEW virtual display: re-run the launcher setup
+            # on it, otherwise the new display shows the bare (blank) home.
+            self._dex_setup_done = False
+            self._vd_id = None
         self._set_status("Reconnecting\u2026")
         self._launch()
         self.t_find.start(120); self.t_place.start(150); self.t_alive.start(800)
@@ -969,6 +1091,222 @@ class PhoneWindow(QObject):
         else:
             self.close()
 
+    # ---- DeX: real launcher on the virtual display ----
+    def _dex_top_activity(self, vd):
+        out = adb("shell", "dumpsys", "activity", "activities", serial=self.serial, timeout=8)
+        headers = list(re.finditer(r"Display #(\d+) \(activities from top to bottom\):", out))
+        for i, m in enumerate(headers):
+            if m.group(1) != str(vd):
+                continue
+            end = headers[i + 1].start() if i + 1 < len(headers) else len(out)
+            seg = out[m.start():end]
+            tm = re.search(r"topResumedActivity=ActivityRecord\{\d+ u\d+ ([\w./$]+)", seg)
+            if tm:
+                return tm.group(1)
+        return ""
+
+    def _dex_launcher_setup(self):
+        # runs once per DeX session after the virtual display id is known; the
+        # heavy adb work happens on a worker so the UI never blocks
+        if self.closing or self._dex_setup_done or not self._vd_id:
+            return
+        self._dex_setup_done = True
+        vd = self._vd_id
+        def work():
+            try:
+                installed = adb("shell", "pm", "list", "packages", DEX_LAUNCHER_PKG,
+                                serial=self.serial, timeout=8)
+                if DEX_LAUNCHER_PKG not in installed:
+                    apk = launcher_apk()
+                    if apk:
+                        adb("install", "-r", "-d", apk, serial=self.serial, timeout=180)
+                # start the launcher ON the virtual display (not as the phone's home)
+                # and dismiss its "set as default home" dialog so the tablet home shows.
+                self._dex_ensure_launcher(vd)
+            except Exception:
+                pass
+        POOL.start(Job(work))
+
+    def _dex_ensure_launcher(self, vd):
+        # Launch the real tablet launcher on the virtual display and make sure the
+        # tablet home ends up on top. Fossify shows a "set as default home" role
+        # dialog whenever it is started fresh; dismiss it (BACK) until the home is
+        # visible. Runs on a worker thread. The phone's own home is never changed.
+        adb("shell", "am", "start", "--display", vd, "-n", DEX_LAUNCHER_MAIN,
+            serial=self.serial, timeout=12)
+        for _ in range(12):
+            if self.closing:
+                return
+            time.sleep(0.5)
+            top = self._dex_top_activity(vd)
+            if top and "RequestRoleActivity" in top:
+                adb("shell", "input", "-d", vd, "keyevent", "4",
+                    serial=self.serial, timeout=6)
+            elif top and DEX_LAUNCHER_PKG in top and "Splash" not in top:
+                return
+
+    def _dex_launcher_watch(self):
+        # The virtual display's *default* home is the bare (blank) AOSP
+        # SecondaryDisplayLauncher; Fossify is only launched on top of it. Any
+        # system "go home" (nav-bar button / gesture) therefore lands on the blank
+        # launcher. Keep the real tablet launcher on top: whenever the blank home
+        # is detected, relaunch Fossify. Runs the adb check on a worker.
+        if (self.closing or not self._placed or not self._vd_id
+                or self._dex_fixing or time.time() < self._dex_watch_t):
+            return
+        self._dex_watch_t = time.time() + 1.0
+        self._dex_fixing = True
+        vd = self._vd_id
+        def chk():
+            try:
+                top = self._dex_top_activity(vd)
+                if top and "SecondaryDisplayLauncher" in top:
+                    self._dex_ensure_launcher(vd)
+            except Exception:
+                pass
+            finally:
+                self._dex_fixing = False
+        POOL.start(Job(chk))
+
+    # ---- DeX "Recent apps" task-switcher ----
+    # Android's system overview (Quickstep recents) is bound to the phone's own
+    # display and is not exported, so it cannot be shown on the virtual tablet
+    # display. Instead we list the app tasks running on that display and let the
+    # user tap one to bring it forward (am start --display <vd> -n <component>).
+    def _dex_show_recents(self):
+        # runs on a worker (nav-bar handlers are wrapped in Job). Toggle the panel;
+        # when opening, parse the tablet's tasks then populate it on the UI thread.
+        if self.closing or not self._vd_id:
+            return
+        if self._recents_on:
+            QTimer.singleShot(0, self, self._dex_hide_recents)
+            return
+        self._recents_on = True
+        QTimer.singleShot(0, self, self._sync_overlays)
+        vd = self._vd_id
+        tasks = self._dex_tasks(vd)
+        QTimer.singleShot(0, self, lambda: self._dex_populate_recents(tasks))
+
+    def _dex_hide_recents(self):
+        self._recents_on = False
+        self.recents_panel.hide()
+        self._sync_overlays()
+
+    def _dex_tasks(self, vd):
+        # app tasks (type=standard) on the virtual display, top-most first; the
+        # launcher / home task is excluded. Runs on a worker thread.
+        out = adb("shell", "dumpsys", "activity", "activities", serial=self.serial, timeout=10)
+        headers = list(re.finditer(r"Display #(\d+) \(activities from top to bottom\):", out))
+        for i, m in enumerate(headers):
+            if m.group(1) != str(vd):
+                continue
+            end = headers[i + 1].start() if i + 1 < len(headers) else len(out)
+            seg = out[m.start():end]
+            res, seen = [], set()
+            for tm in re.finditer(r"\* Task\{[^}]*#(\d+) type=(\w+)[^}]*\}", seg):
+                tid, typ = tm.group(1), tm.group(2)
+                if typ != "standard":
+                    continue
+                blk = seg[tm.start():tm.start() + 1200]
+                am = re.search(r"ActivityRecord\{\w+ u\d+ ([\w./$]+) t" + tid + r"\}", blk)
+                comp = am.group(1) if am else ""
+                if not comp or comp in seen:
+                    continue
+                if DEX_LAUNCHER_PKG in comp or "SecondaryDisplayLauncher" in comp:
+                    continue
+                seen.add(comp)
+                res.append((tid, comp))
+            return res
+        return []
+
+    def _dex_switch(self, comp):
+        # bring the chosen app task to the front on the tablet display (worker)
+        if self.closing or not self._vd_id:
+            return
+        adb("shell", "am", "start", "--display", self._vd_id, "-n", comp,
+            serial=self.serial, timeout=12)
+        QTimer.singleShot(0, self, self._dex_hide_recents)
+
+    def _dex_app_name(self, comp):
+        pkg = comp.split("/")[0]
+        known = {
+            "com.android.settings": "Settings",
+            "com.android.chrome": "Chrome",
+            "com.android.camera": "Camera",
+            "com.android.camera2": "Camera",
+            "com.android.gallery3d": "Gallery",
+            "com.android.calculator2": "Calculator",
+            "com.android.deskclock": "Clock",
+            "com.android.contacts": "Contacts",
+            "com.android.dialer": "Phone",
+            "com.android.mms": "Messages",
+            "com.android.email": "Email",
+            "com.android.calendar": "Calendar",
+            "com.android.music": "Music",
+            "com.android.vending": "Play Store",
+            "com.miui.calculator": "Calculator",
+            "com.miui.gallery": "Gallery",
+            "com.miui.player": "Music",
+            "com.miui.notes": "Notes",
+            "com.miui.weather2": "Weather",
+            "com.miui.securitycenter": "Security",
+            "com.xiaomi.market": "GetApps",
+        }
+        if pkg in known:
+            return known[pkg]
+        parts = pkg.split(".")
+        tail = parts[-1]
+        if len(tail) <= 3 and len(parts) >= 2:
+            tail = parts[-2]
+        return tail[:1].upper() + tail[1:]
+
+    def _dex_populate_recents(self, tasks):
+        if self.closing:
+            return
+        while self._recents_apps.count():
+            item = self._recents_apps.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        if not tasks:
+            lbl = QLabel("No recent apps")
+            lbl.setStyleSheet(f"color: {DIM}; font-weight: 400;")
+            self._recents_apps.addWidget(lbl)
+        else:
+            for tid, comp in tasks[:8]:
+                b = QToolButton()
+                b.setText(self._dex_app_name(comp))
+                b.setCursor(Qt.PointingHandCursor)
+                b.setToolTip(comp)
+                b.clicked.connect(lambda checked=False, c=comp:
+                                  POOL.start(Job(lambda: self._dex_switch(c))))
+                self._recents_apps.addWidget(b)
+        # activate the layout so adjustSize() sees the new buttons' height
+        self.recents_panel.layout().activate()
+        self.recents_panel.adjustSize()
+        self._recents_on = True
+        self._sync_overlays()
+
+    def _dex_cursor_over(self):
+        if not self.hwnd:
+            return False
+        pt = wintypes.POINT()
+        U32.GetCursorPos(ctypes.byref(pt))
+        r = wintypes.RECT()
+        if not U32.GetWindowRect(self.hwnd, ctypes.byref(r)):
+            return False
+        return r.left <= pt.x < r.right and r.top <= pt.y < r.bottom
+
+    def _dex_hover(self):
+        # fast poll: keep the inside controls tracking the cursor (show on hover,
+        # auto-hide a moment after the cursor leaves). Visibility itself is decided
+        # in _sync_dex_overlays so the 300ms tick and this poll stay consistent.
+        if self.closing or not self.hwnd or not self._placed:
+            return
+        if U32.IsIconic(self.hwnd):
+            return
+        self._sync_overlays()
+
     # ---- window plumbing ----
     def _tool(self):
         w = QWidget(None, Qt.FramelessWindowHint | Qt.Tool)
@@ -996,6 +1334,7 @@ class PhoneWindow(QObject):
         self.closing = True
         if self._full: self._taskbar(True)
         for t in (self.t_find, self.t_place, self.t_tick, self.t_alive, self.t_orient): t.stop()
+        if getattr(self, "t_dexhover", None): self.t_dexhover.stop()
         if self._hook:
             U32.UnhookWindowsHookEx(self._hook); self._hook = None
         if self._kb_hook:
@@ -1005,7 +1344,7 @@ class PhoneWindow(QObject):
             except Exception: pass
         for w in (self.topbar, self.toparrow, self.caption, self.bar, self.status,
                   *self.handles, self.arrow, self.backdrop, self.pin_frame,
-                  self.border_frame): w.close()
+                  self.border_frame, self.dex_toggle, self.recents_panel): w.close()
         if self.rotated:
             adb("shell", "wm", "set-user-rotation", "free", serial=self.serial)
             adb("shell", "wm", "set-fix-to-user-rotation", "disabled", serial=self.serial)
@@ -1018,9 +1357,16 @@ class PhoneWindow(QObject):
                 adb("shell", "settings", "put", "global", "force_resizable_activities",
                     self._orig_fr, serial=self.serial, timeout=4)
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try: self.proc.wait(timeout=2)
-            except Exception: self.proc.kill()
+            if self.mode == "dex" and self.hwnd and U32.IsWindow(self.hwnd):
+                # graceful close: let scrcpy exit cleanly so it destroys the virtual
+                # display. A hard terminate would leave the display / server alive.
+                U32.PostMessageW(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                try: self.proc.wait(timeout=2)
+                except Exception: pass
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try: self.proc.wait(timeout=2)
+                except Exception: self.proc.kill()
         try: self._log.close()
         except Exception: pass
         self.on_closed(self._key)
@@ -1071,7 +1417,8 @@ class PhoneWindow(QObject):
 
     def _overlays(self):
         return (self.topbar, self.toparrow, self.caption, self.bar, self.arrow,
-                *self.handles, self.status, self.pin_frame, self.border_frame)
+                *self.handles, self.status, self.pin_frame, self.border_frame,
+                self.dex_toggle, self.recents_panel)
 
     def _own_overlays(self):
         # make every control an OWNED window of the scrcpy screen: Windows then
@@ -1085,15 +1432,16 @@ class PhoneWindow(QObject):
 
     def _apply(self):
         if not self.hwnd or not self._placed: return
-        g = self._geo
-        # scrcpy's native window takes physical pixels; Qt geometry is logical
-        dpr = QApplication.primaryScreen().devicePixelRatio()
-        U32.SetWindowPos(self.hwnd, None, int(g.x() * dpr), int(g.y() * dpr),
-                         int(g.width() * dpr), int(g.height() * dpr), 0x0004 | 0x0010)
-        if self._full:
-            U32.SetWindowRgn(self.hwnd, None, True)
-        else:
-            round_hwnd(self.hwnd, g.width(), g.height(), self._radius() * 2)
+        if self.mode != "dex":
+            g = self._geo
+            # scrcpy's native window takes physical pixels; Qt geometry is logical
+            dpr = QApplication.primaryScreen().devicePixelRatio()
+            U32.SetWindowPos(self.hwnd, None, int(g.x() * dpr), int(g.y() * dpr),
+                             int(g.width() * dpr), int(g.height() * dpr), 0x0004 | 0x0010)
+            if self._full:
+                U32.SetWindowRgn(self.hwnd, None, True)
+            else:
+                round_hwnd(self.hwnd, g.width(), g.height(), self._radius() * 2)
         # pin = always on top (0x0001 NOSIZE | 0x0002 NOMOVE | 0x0010 NOACTIVATE)
         want = -1 if self._pinned else -2
         if getattr(self, "_tm", None) != want:
@@ -1101,7 +1449,44 @@ class PhoneWindow(QObject):
             self._tm = want
         self._place_overlays()
 
+    def _dex_client_rect(self):
+        # client area (below the native caption) in logical screen coordinates
+        pt = wintypes.POINT(0, 0)
+        U32.ClientToScreen(self.hwnd, ctypes.byref(pt))
+        cr = wintypes.RECT()
+        U32.GetClientRect(self.hwnd, ctypes.byref(cr))
+        dpr = QApplication.primaryScreen().devicePixelRatio()
+        return (int(pt.x / dpr), int(pt.y / dpr),
+                int((cr.right - cr.left) / dpr), int((cr.bottom - cr.top) / dpr))
+
+    def _place_dex_overlays(self):
+        if not self.hwnd:
+            return
+        cx, cy, cw, ch = self._dex_client_rect()
+        # floating toggle hugs the top-right corner INSIDE the window
+        self.dex_toggle.move(cx + cw - self.dex_toggle.width() - 10, cy + 10)
+        # the navigation bar expands just below the toggle, also inside the window
+        if self._bar_on:
+            scr = QApplication.primaryScreen().availableGeometry()
+            bx = cx + cw - self.bar.width() - 10
+            by = cy + 10 + self.dex_toggle.height() + 8
+            by = max(scr.top() + 4, min(by, scr.bottom() - self.bar.height() - 4))
+            self.bar.move(bx, by)
+        if self.status.isVisible():
+            self.status.move(cx + (cw - self.status.width()) // 2,
+                             cy + ch - self.status.height() - 12)
+        # recent-apps panel: centered near the top of the tablet screen
+        if self._recents_on and self.recents_panel.isVisible():
+            scr = QApplication.primaryScreen().availableGeometry()
+            rx = cx + (cw - self.recents_panel.width()) // 2
+            ry = cy + 40
+            ry = max(scr.top() + 4, min(ry, scr.bottom() - self.recents_panel.height() - 4))
+            self.recents_panel.move(rx, ry)
+
     def _place_overlays(self):
+        if self.mode == "dex":
+            self._place_dex_overlays()
+            return
         g = self._geo
         scr = QApplication.primaryScreen().availableGeometry()
         self.pin_frame.setGeometry(g)
@@ -1157,8 +1542,62 @@ class PhoneWindow(QObject):
         y = max(scr.top() + 4, min(y, scr.bottom() - self.bar.height() - 4))
         self.bar.move(x, y)
 
+    def _sync_dex_overlays(self):
+        # DeX is a normal Windows window: no phone-shaped chrome. Only a floating
+        # nav toggle (top-right, inside) + the expanded nav bar + the status pill.
+        for w in (self.topbar, self.toparrow, self.caption, self.arrow,
+                  *self.handles, self.pin_frame, self.border_frame):
+            w.hide()
+        if not self._placed or not self.hwnd or U32.IsIconic(self.hwnd):
+            self.dex_toggle.hide(); self.bar.hide(); self.status.hide()
+            self.recents_panel.hide()
+            return
+        # show while the cursor is over the window; keep a short grace period after
+        # it leaves, then auto-hide (and collapse the bar). Expanding the bar keeps
+        # it alive; hovering the bar itself counts as "over the window". An open
+        # recent-apps panel also keeps the controls alive while the user chooses.
+        if self._dex_cursor_over() or self._recents_on:
+            self._dex_left_at = None
+            active = True
+        else:
+            if self._dex_left_at is None:
+                self._dex_left_at = time.time()
+            active = (time.time() - self._dex_left_at) < 2.0
+        if not active:
+            self._bar_on = False
+        if active:
+            self.dex_toggle.show()
+        else:
+            self.dex_toggle.hide()
+        if self._bar_on:
+            self.bar.show()
+        else:
+            self.bar.hide()
+        if self._status_text:
+            self.status.show()
+        else:
+            self.status.hide()
+        # the recent-apps panel stays open until dismissed (independent of hover)
+        if self._recents_on:
+            self.recents_panel.show()
+        else:
+            self.recents_panel.hide()
+        self._place_dex_overlays()
+        self._own_overlays()
+        # stack the inside controls directly above the native window (same z-band)
+        prev = U32.GetWindow(self.hwnd, 3)  # GW_HWNDPREV
+        for w in (self.status, self.bar, self.dex_toggle, self.recents_panel):
+            if w.isVisible():
+                h = int(w.winId())
+                U32.SetWindowPos(h, prev if prev else 0, 0, 0, 0, 0,
+                                 0x0001 | 0x0002 | 0x0010)
+                prev = h
+
     def _sync_overlays(self):
         if self.closing or not self._visible: return
+        if self.mode == "dex":
+            self._sync_dex_overlays()
+            return
         # status pill is independent - visible whenever there is something to say
         if self._status_text:
             self.status.show()
@@ -1219,6 +1658,21 @@ class PhoneWindow(QObject):
 
     def _tick(self):
         if self.closing or not self.hwnd: return
+        if self.mode == "dex":
+            # DeX is a normal resizable window: follow its real rect (the user may
+            # move / resize / maximize it freely) so the inside controls track it;
+            # never force geometry. Keep _full in sync with the native maximize button.
+            if self._placed and not U32.IsIconic(self.hwnd):
+                r = wintypes.RECT()
+                if U32.GetWindowRect(self.hwnd, ctypes.byref(r)):
+                    dpr = QApplication.primaryScreen().devicePixelRatio()
+                    self._geo = QRect(int(r.left / dpr), int(r.top / dpr),
+                                      int((r.right - r.left) / dpr),
+                                      int((r.bottom - r.top) / dpr))
+                self._full = bool(U32.IsZoomed(self.hwnd))
+            self._sync_overlays()
+            self._dex_launcher_watch()
+            return
         # geometry watchdog: scrcpy resizes/moves its own window on device rotation
         # (sometimes to a tiny rect); re-assert our geometry so the phone screen and
         # the floating controls never drift apart
@@ -1280,6 +1734,11 @@ class PhoneWindow(QObject):
 
     def toggle_bar(self):
         self._bar_on = not self._bar_on
+        if self.mode == "dex":
+            # inside controls: reset the auto-hide grace while the user interacts
+            self._dex_left_at = None
+            self._sync_overlays()
+            return
         self._sync_arrow_glyph()
         if not self._bar_on:
             self.bar.hide(); return
@@ -1293,6 +1752,16 @@ class PhoneWindow(QObject):
         a.setEasingCurve(QEasingCurve.OutCubic); a.start()
 
     def toggle_full(self):
+        if self.mode == "dex":
+            # DeX is a native decorated window: "fullscreen" is the standard Windows
+            # maximize / restore (same as the title-bar maximize button). No forced
+            # geometry, no aspect lock, no backdrop - Windows handles it natively.
+            if self.hwnd:
+                zoomed = U32.IsZoomed(self.hwnd)
+                U32.ShowWindow(self.hwnd, 9 if zoomed else 3)  # SW_RESTORE / SW_MAXIMIZE
+                self._full = not zoomed
+            self._sync_overlays()
+            return
         if self._full:
             self._full = False
             self._taskbar(True)
@@ -1381,6 +1850,8 @@ class PhoneWindow(QObject):
         point, so the cursor never flickers over foreign windows."""
         if not self._placed or not self.hwnd or self.closing or self._full:
             return False
+        if self.mode == "dex":
+            return False  # native window: Windows handles move/resize itself
         if U32.IsIconic(self.hwnd): return False
         r = wintypes.RECT()
         if not U32.GetWindowRect(self.hwnd, ctypes.byref(r)): return False
@@ -1490,7 +1961,8 @@ class PhoneWindow(QObject):
 
     def _alive(self):
         if self.closing or self.proc is None: return
-        if self.proc.poll() is not None:
+        rc = self.proc.poll()
+        if rc is not None:
             self.t_alive.stop()
             try: self._log.close()
             except Exception: pass
@@ -1499,6 +1971,12 @@ class PhoneWindow(QObject):
                 self._taskbar(True)
                 self.backdrop.hide()
                 self._geo = QRect(self._normal_geo)
+            # DeX has a native close button: a clean exit (rc 0) means the user
+            # closed the window -> close the mirror for good. Only an abnormal
+            # exit (crash / device drop) should trigger the reconnect logic.
+            if self.mode == "dex" and rc == 0:
+                QTimer.singleShot(0, self, self.close)
+                return
             POOL.start(Job(self._check_reconnect))
 
     # ---- hardware actions ----
@@ -1508,10 +1986,23 @@ class PhoneWindow(QObject):
         # Back / Home / Recents: in DeX mode these must go to the virtual tablet
         # display, not the phone's own screen (which the user is free to use).
         if self.mode == "dex" and self._vd_id:
-            adb("shell", "input", "-d", self._vd_id, "keyevent", str(code), serial=self.serial)
+            if code == 3:
+                # HOME: re-launch the real tablet launcher and dismiss its role
+                # dialog. A plain HOME keyevent resolves to the display's default
+                # home (the bare AOSP launcher) -> a blank screen. (worker thread)
+                self._dex_ensure_launcher(self._vd_id)
+            else:
+                adb("shell", "input", "-d", self._vd_id, "keyevent", str(code), serial=self.serial)
         else:
             self.key(code)
     def act_power(self):
+        if self.mode == "dex":
+            # A true sleep would doze the device and pause the virtual display,
+            # so in DeX the power button toggles the physical panel through the
+            # controlled screen-off path (device stays awake, DeX keeps running).
+            # act_screen touches Qt widgets, so run it on the GUI thread.
+            QTimer.singleShot(0, self, self.act_screen)
+            return
         out = adb("shell", "dumpsys", "power", serial=self.serial)
         awake = "mWakefulness=Awake" in out
         adb("shell", "input", "keyevent", "26" if awake else "224", serial=self.serial)
@@ -1542,12 +2033,13 @@ class PhoneWindow(QObject):
         POOL.start(Job(work))
     # ---- phone screen off / on (mirror keeps running) ----
     def _sync_screen_btn(self):
+        what = "DeX" if self.mode == "dex" else "mirror"
         if self._screen_off:
             self.b_screen.setText("\u2600")  # sun: tap to turn the screen on
             self.b_screen.setToolTip("Turn the phone screen on")
         else:
             self.b_screen.setText("\U0001F319")  # moon: tap to turn it off
-            self.b_screen.setToolTip("Turn the phone screen off — mirror keeps running")
+            self.b_screen.setToolTip(f"Turn the phone screen off — {what} keeps running")
 
     def act_screen(self):
         if self.closing or self.proc is None: return
@@ -1564,7 +2056,8 @@ class PhoneWindow(QObject):
         try: self._log.close()
         except Exception: pass
         self._relaunch()
-        self._toast("Screen off — mirror keeps running" if self._screen_off
+        what = "DeX" if self.mode == "dex" else "mirror"
+        self._toast(f"Screen off — {what} keeps running" if self._screen_off
                     else "Screen on", ACCENT)
 
     # ---- audio routing ----

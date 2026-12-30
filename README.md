@@ -6,7 +6,7 @@
 
 **Mirror & control your Android phone from your Windows PC — in a clean, phone‑shaped window. Or run a private Android tablet desktop with DeX mode.**
 
-[![Version](https://img.shields.io/badge/version-1.2.0-3ddc84?style=flat-square)](https://github.com/Shishir-ip/PhoneMirror/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.0-3ddc84?style=flat-square)](https://github.com/Shishir-ip/PhoneMirror/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6?style=flat-square&logo=windows)](https://github.com/Shishir-ip/PhoneMirror/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/Shishir-ip/PhoneMirror/total?style=flat-square&color=3ddc84)](https://github.com/Shishir-ip/PhoneMirror/releases)
@@ -38,15 +38,24 @@ It bundles everything it needs ([scrcpy](https://github.com/Genymobile/scrcpy) +
 <img src="assets/screenshot_dex.png" width="430" alt="DeX mode — Android tablet desktop">
 </div>
 
-## What's new in v1.2.0
+## What's new in v1.3.0
 
-- 🖥️ **DeX mode** — a private Android tablet desktop on a virtual display. Real Android home screen, wallpaper and app drawer; apps open in a **landscape tablet layout**, not the tall phone look. Your phone stays completely free — use it for anything while apps run on the PC. Full navigation buttons, fullscreen, and the same floating controls.
-- 🎛️ **Two modes on every device card** — **Mirror Mode** and **DeX mode** buttons, each with a hover tooltip explaining what it does.
-- 🔍 **Wireless auto‑discovery** — the Wi‑Fi dialog now scans the network (ADB mDNS) and lists wireless‑debugging phones automatically; just tap **Connect**, no typing IP:port.
-- 🏷️ **Device nicknames** — rename any phone (e.g. "M2101K7AI" → "My Xiaomi"); the name shows on the card and window.
-- 🎨 **Appearance+** — accent **color picker**, **button‑bar side** (left/right), and a **corner‑roundness slider**, on top of theme / opacity / button size / border.
-- ♻️ **Reset to defaults** — one button restores audio, appearance and hotkeys (nicknames are kept).
-- 🧭 **Navigation bar layout fixed** — buttons are never cut off, even at the Large button size.
+- 🖥️ **DeX mode rebuilt as a real tablet desktop** — it now opens as a **normal Windows app window** (native title bar with minimize / maximize / close, standard edge & corner resizing), not a phone‑shaped frame. Inside runs a proper Android launcher with a **clock widget, wallpaper, app dock and a swipe‑up app drawer**, with normal‑sized icons.
+- 🏠 **Home that never goes blank** — a watchdog keeps the real launcher on the tablet display, so pressing Home (or any system "go home") always returns to the proper home screen.
+- 🌙 **Screen‑off keeps DeX alive** — turn the phone's physical display off and the tablet desktop keeps running (the device stays awake). A **power button** in the DeX nav bar toggles the panel off / on.
+- 🗂️ **Recents stays in DeX** — the Recents button opens an in‑window **"Recent apps" task‑switcher** listing the apps running on the tablet display; tap one to bring it forward. It no longer pops recents on your phone.
+- ✕ **Close / stop button** in the DeX nav bar ends the session cleanly (and removes its virtual display).
+- 🖱️ **Floating nav toggle** — a small ☰ button at the top‑right corner inside the window expands the navigation bar; controls appear on hover and auto‑hide when you move away.
+- 📐 **Fullscreen fills the screen** — the virtual display resizes to match the window, so maximizing fills the whole screen with **no black bars**.
+
+<details>
+<summary><b>v1.2.0 highlights</b></summary>
+
+- 🖥️ DeX mode (virtual display) with two‑mode device cards (Mirror / DeX) and hover tooltips.
+- 🔍 Wireless auto‑discovery (ADB mDNS) — tap Connect, no typing IP:port.
+- 🏷️ Device nicknames; 🎨 Appearance+ (accent color, bar side, corner roundness); ♻️ Reset to defaults.
+- 🧭 Navigation bar layout fixed (no cut‑off buttons at Large size).
+</details>
 
 <details>
 <summary><b>v1.1.0 highlights</b></summary>
@@ -61,7 +70,7 @@ It bundles everything it needs ([scrcpy](https://github.com/Genymobile/scrcpy) +
 ## Features
 
 - 📱 **Phone‑shaped window** — edge‑to‑edge rounded screen, no black borders, locked to your phone's exact aspect ratio. Resize from the curved corner handle, move it anywhere, pin it on top, or go fullscreen.
-- 🖥️ **DeX mode (tablet desktop)** — a virtual display runs a real Android launcher; open apps from the drawer and they render in tablet layout. The phone's physical screen is untouched.
+- 🖥️ **DeX mode (tablet desktop)** — a normal Windows window runs a real Android launcher (clock widget, wallpaper, app dock, swipe‑up app drawer) on a virtual display. Open apps from the drawer and they render in tablet layout while the phone's physical screen stays free. Resizable, maximizable, with an in‑window nav bar, Recents task‑switcher, power and screen‑off buttons.
 - 🔌 **Live detection, USB & Wi‑Fi** — phones appear automatically with model, brand, Android version and battery. Open several phones at once, in either mode.
 - 🎮 **Hardware buttons** — a slim floating bar (toggle with the › arrow): Power / wake, Volume ±, Back, Home, Recents, Rotate and Screen‑off. In DeX the buttons drive the tablet desktop.
 - 🔊 **Audio routing** — sound on the **phone** (default) or on your **PC** (Android 11+). Switch anytime; applies instantly.
@@ -120,7 +129,18 @@ Open **📶 Wi‑Fi** in the picker. The phone and PC must be on the **same Wi�
 - **🌙 / ☀** turns the phone's physical screen off / on while mirroring continues.
 - **📱 / 🔊** switches audio between the phone and the PC.
 - **Drag & drop** an APK onto the window to install it, or any file to copy it to the phone's Download folder.
-- **DeX mode:** use the Android home screen / app drawer inside the window to launch apps; they run in tablet layout while your phone stays free.
+
+### DeX mode controls
+
+DeX opens as a **normal Windows window** — resize it from any edge/corner, maximize it (fills the screen, no black bars), or use the title‑bar minimize / maximize / close buttons.
+
+- **☰** floating button (top‑right, inside the window) expands the navigation bar; controls show on hover and auto‑hide when you move away.
+- The nav bar has **Power** (toggles the phone's physical screen off/on while DeX keeps running), **Back / Home / Recents**, **🌙/☀ screen‑off**, **📱/🔊 audio**, **APK install** and a red **✕ close/stop**.
+- **Home** always returns to the real launcher home (never a blank screen).
+- **Recents** opens an in‑window *Recent apps* panel — tap an app to bring it forward on the tablet display (your phone is unaffected).
+- Use the Android **home screen / app drawer** inside the window to launch apps; they run in tablet layout while your phone stays free.
+
+> The move/resize/arrow/pin controls described above apply to **Mirror Mode**; DeX uses standard Windows window behavior instead.
 
 ### Default hotkeys (active while a mirror is in front)
 
@@ -147,9 +167,12 @@ PhoneMirror is a single Python file ([`app.py`](app.py)) built with PySide6 and 
 ```bat
 pip install PySide6 pyinstaller
 :: put the scrcpy win64 files (scrcpy.exe, adb.exe, etc.) in a folder named "scrcpy"
+:: the DeX launcher APK ships in "launcher\fossify_home.apk" (already in this repo)
 pyinstaller --noconfirm --onefile --windowed --name PhoneMirror ^
-  --icon icon.ico --add-data "scrcpy;scrcpy" app.py
+  --icon icon.ico --add-data "scrcpy;scrcpy" --add-data "launcher;launcher" app.py
 ```
+
+DeX mode installs the bundled [Fossify Home](https://github.com/FossifyOrg/Launcher) launcher on the phone's virtual display the first time it runs (it never changes your phone's default home).
 
 To build the installer, compile [`installer/PhoneMirror.iss`](installer/PhoneMirror.iss) with [Inno Setup](https://jrsoftware.org/isinfo.php) (it picks up `dist\PhoneMirror.exe` produced above).
 
@@ -157,6 +180,7 @@ To build the installer, compile [`installer/PhoneMirror.iss`](installer/PhoneMir
 
 - Developer: **Shishir** — [@Shishir-ip](https://github.com/Shishir-ip)
 - Built on top of [scrcpy](https://github.com/Genymobile/scrcpy) by Genymobile and the Android Open Source Project.
+- DeX launcher: [Fossify Home](https://github.com/FossifyOrg/Launcher) (GPL‑3.0), bundled and installed on the virtual display only.
 
 ## License
 
