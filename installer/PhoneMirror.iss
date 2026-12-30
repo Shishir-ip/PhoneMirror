@@ -1,6 +1,6 @@
 ; PhoneMirror installer script (Inno Setup)
 #define MyAppName "PhoneMirror"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Shishir"
 #define MyAppURL "https://github.com/Shishir-ip/PhoneMirror"
 #define MyAppExeName "PhoneMirror.exe"
@@ -17,9 +17,9 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
-OutputDir=C:\Users\SHISHIR\AppData\Local\Temp\qwenwork\phonemirror\dist
+OutputDir=..\dist
 OutputBaseFilename=PhoneMirror-Setup-{#MyAppVersion}
-SetupIconFile=C:\Users\SHISHIR\AppData\Local\Temp\qwenwork\phonemirror\icon.ico
+SetupIconFile=..\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -34,7 +34,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Files]
-Source: "C:\Users\SHISHIR\AppData\Local\Temp\qwenwork\phonemirror\dist\PhoneMirror.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\PhoneMirror.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

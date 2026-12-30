@@ -9,10 +9,11 @@ from PySide6.QtGui import (QPainter, QColor, QPen, QFont, QIcon, QPixmap, QBrush
                            QPainterPath, QKeyEvent, QDesktopServices)
 from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QLabel, QPushButton,
                                QToolButton, QVBoxLayout, QHBoxLayout, QGridLayout,
-                               QScrollArea, QFrame, QSizePolicy, QDialog)
+                               QScrollArea, QFrame, QSizePolicy, QDialog, QSlider,
+                               QComboBox, QLineEdit, QColorDialog, QFileDialog)
 
 APP_NAME = "PhoneMirror"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 DEVELOPER = "Shishir"
 GITHUB_OWNER = "Shishir-ip"
 GITHUB_REPO = "PhoneMirror"
@@ -51,6 +52,10 @@ U32.IsWindow.argtypes = [wintypes.HWND]
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
                 ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
                 ("dwExtraInfo", ctypes.c_size_t)]
 HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -102,30 +107,93 @@ TEXT = "#e6edf3"
 DIM = "#8b949e"
 BORDER = "#2a313c"
 
-STYLE = f"""
-QWidget {{ background: {BG}; color: {TEXT}; font-family: 'Segoe UI'; font-size: 13px; }}
+def palette(theme="dark"):
+    if theme == "light":
+        return {"bg": "#eef1f5", "card": "#ffffff", "card2": "#f3f5f8",
+                "text": "#1a222c", "dim": "#5c6672", "border": "#d4dae3",
+                "panel": "#ffffff", "hover": "#e8edf3"}
+    return {"bg": BG, "card": CARD, "card2": CARD2, "text": TEXT,
+            "dim": DIM, "border": BORDER, "panel": "#151b23", "hover": "#232c38"}
+
+def build_style(theme="dark"):
+    p = palette(theme)
+    return f"""
+QWidget {{ background: {p['bg']}; color: {p['text']}; font-family: 'Segoe UI'; font-size: 13px; }}
 QLabel {{ background: transparent; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 16px; }}
+QFrame#card {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 16px; }}
 QFrame#card:hover {{ border: 1px solid {ACCENT}; }}
 QPushButton#primary {{ background: {ACCENT}; color: #06130b; font-weight: 600;
     border: none; border-radius: 10px; padding: 9px 18px; }}
 QPushButton#primary:hover {{ background: #5fe89d; }}
-QPushButton#primary:disabled {{ background: {CARD2}; color: {DIM}; }}
-QPushButton#ghost {{ background: {CARD2}; color: {TEXT}; border: 1px solid {BORDER};
+QPushButton#primary:disabled {{ background: {p['card2']}; color: {p['dim']}; }}
+QPushButton#ghost {{ background: {p['card2']}; color: {p['text']}; border: 1px solid {p['border']};
     border-radius: 10px; padding: 8px 14px; }}
 QPushButton#ghost:hover {{ border-color: {ACCENT}; }}
-QToolButton#hw {{ background: {CARD2}; border: 1px solid {BORDER}; border-radius: 24px;
-    color: {TEXT}; font-size: 17px; }}
-QToolButton#hw:hover {{ border-color: {ACCENT}; background: #232c38; }}
+QToolButton#hw {{ background: {p['card2']}; border: 1px solid {p['border']}; border-radius: 24px;
+    color: {p['text']}; font-size: 17px; }}
+QToolButton#hw:hover {{ border-color: {ACCENT}; background: {p['hover']}; }}
 QToolButton#hw:pressed {{ background: {ACCENT}; color: #06130b; }}
 QToolButton#tb {{ background: transparent; border: none; border-radius: 8px;
-    color: {DIM}; font-size: 14px; padding: 4px 8px; }}
-QToolButton#tb:hover {{ background: {CARD2}; color: {TEXT}; }}
+    color: {p['dim']}; font-size: 14px; padding: 4px 8px; }}
+QToolButton#tb:hover {{ background: {p['card2']}; color: {p['text']}; }}
 QScrollArea {{ border: none; }}
-QScrollBar:vertical {{ background: {BG}; width: 8px; }}
-QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 4px; }}
+QScrollBar:vertical {{ background: {p['bg']}; width: 8px; }}
+QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 4px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QLineEdit {{ background: {p['card2']}; border: 1px solid {p['border']}; border-radius: 8px;
+    padding: 6px 10px; color: {p['text']}; }}
+QLineEdit:focus {{ border-color: {ACCENT}; }}
+QComboBox {{ background: {p['card2']}; border: 1px solid {p['border']}; border-radius: 8px;
+    padding: 6px 10px; color: {p['text']}; }}
+QComboBox QAbstractItemView {{ background: {p['card']}; color: {p['text']};
+    selection-background-color: {p['card2']}; }}
+QSlider::groove:horizontal {{ background: {p['border']}; height: 4px; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {ACCENT}; width: 16px; margin: -6px 0; border-radius: 8px; }}
 """
+
+STYLE = build_style("dark")
+
+# ---------------- appearance / hotkey settings helpers ----------------
+def appearance_setting():
+    s = load_settings()
+    return {
+        "theme": s.get("theme", "dark"),
+        "opacity": max(40, min(100, int(s.get("bar_opacity", 100)))),
+        "button_size": s.get("button_size", "medium"),
+        "border_width": max(0, min(8, int(s.get("border_width", 0)))),
+        "border_color": s.get("border_color", ACCENT),
+    }
+
+HOTKEY_ACTIONS = ("power", "volup", "voldown", "rotate", "screen")
+HOTKEY_LABELS = {"power": "Power / wake", "volup": "Volume up", "voldown": "Volume down",
+                 "rotate": "Rotate screen", "screen": "Screen off / on"}
+HOTKEY_DEFAULTS = {"power": {"vk": 112, "mods": 0}, "volup": {"vk": 113, "mods": 0},
+                   "voldown": {"vk": 114, "mods": 0}, "rotate": {"vk": 115, "mods": 0},
+                   "screen": {"vk": 116, "mods": 0}}
+
+def hotkey_settings():
+    s = load_settings().get("hotkeys", {})
+    out = {}
+    for a in HOTKEY_ACTIONS:
+        b = s.get(a, HOTKEY_DEFAULTS[a])
+        out[a] = {"vk": int(b.get("vk", 0)), "mods": int(b.get("mods", 0))} if b else None
+    return out
+
+def vk_name(vk):
+    if 112 <= vk <= 123: return f"F{vk - 111}"
+    if 65 <= vk <= 90: return chr(vk)
+    if 48 <= vk <= 57: return chr(vk)
+    names = {32: "Space", 13: "Enter", 9: "Tab", 27: "Esc", 8: "Backspace",
+             37: "Left", 38: "Up", 39: "Right", 40: "Down", 45: "Insert",
+             46: "Delete", 36: "Home", 35: "End", 33: "PgUp", 34: "PgDn",
+             19: "Pause", 144: "NumLock", 145: "ScrollLock"}
+    return names.get(vk, f"Key {vk}")
+
+def hotkey_text(b):
+    if not b or not b.get("vk"): return "None"
+    m = b.get("mods", 0)
+    return ("Ctrl+" if m & 1 else "") + ("Alt+" if m & 2 else "") + \
+           ("Shift+" if m & 4 else "") + vk_name(b["vk"])
 
 def adb(*args, serial=None, timeout=8, binary=False):
     cmd = [ADB] + (["-s", serial] if serial else []) + list(args)
@@ -135,6 +203,65 @@ def adb(*args, serial=None, timeout=8, binary=False):
         return p.stdout if binary else p.stdout.decode("utf-8", "replace")
     except Exception:
         return b"" if binary else ""
+
+def safe_name(serial):
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", serial)
+
+# ---------------- wireless (adb over Wi-Fi) ----------------
+def wifi_tcpip(serial):
+    """Switch a USB-connected phone's adbd to TCP mode (port 5555)."""
+    out = adb("tcpip", "5555", serial=serial, timeout=12)
+    return "restarting" in out.lower() or "tcp mode" in out.lower(), out.strip()
+
+def wifi_ip(serial):
+    out = adb("shell", "ip", "route", serial=serial, timeout=6)
+    m = re.search(r"src (\d+\.\d+\.\d+\.\d+)", out)
+    if m: return m.group(1)
+    out = adb("shell", "ip", "-f", "inet", "addr", "show", "wlan0",
+              serial=serial, timeout=6)
+    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", out)
+    return m.group(1) if m else ""
+
+def wifi_connect(hostport, tries=3):
+    # The phone's Wi-Fi radio can doze with the screen off, so the first connect
+    # may time out (cold ARP / power-save). Retry a few times before giving up.
+    out = ""
+    for i in range(max(1, tries)):
+        out = adb("connect", hostport, timeout=15).strip()
+        ok = "connected to" in out.lower() and "cannot" not in out.lower() \
+             and "failed" not in out.lower()
+        if ok:
+            return True, out
+        if i < tries - 1:
+            time.sleep(1.5)
+    return False, out
+
+def wifi_pair(hostport, code):
+    """Android 11+ wireless-debugging pairing. adb pair reads the code from stdin."""
+    try:
+        p = subprocess.Popen([ADB, "pair", hostport], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             creationflags=NO_WINDOW, cwd=BASE)
+        out, _ = p.communicate((code.strip() + "\n").encode(), timeout=25)
+        txt = out.decode("utf-8", "replace").strip()
+        return "successfully paired" in txt.lower(), txt
+    except Exception as e:
+        return False, str(e)
+
+def wifi_disconnect(hostport):
+    return adb("disconnect", hostport, timeout=8).strip()
+
+def battery_info(serial):
+    """(level 0-100 or None, charging bool) from dumpsys battery."""
+    out = adb("shell", "dumpsys", "battery", serial=serial, timeout=5)
+    m = re.search(r"level:\s*(\d+)", out)
+    if not m: return None, False
+    level = max(0, min(100, int(m.group(1))))
+    st = re.search(r"status:\s*(\d+)", out)
+    charging = bool(st and st.group(1) in ("2", "5"))
+    if not charging:
+        charging = bool(re.search(r"(AC|USB|Wireless) powered:\s*true", out))
+    return level, charging
 
 # ---------------- persisted settings ----------------
 def _settings_path():
@@ -229,6 +356,7 @@ class Scanner(QThread):
     def __init__(self):
         super().__init__()
         self.cache = {}
+        self.bat_cache = {}   # serial -> (timestamp, level, charging)
         self._stop = False
     def stop(self): self._stop = True
     def run(self):
@@ -240,7 +368,9 @@ class Scanner(QThread):
                 parts = line.split()
                 if len(parts) >= 2:
                     serial, state = parts[0], parts[1]
-                    info = {"state": state, "model": "", "brand": "", "android": "", "sdk": ""}
+                    info = {"state": state, "model": "", "brand": "", "android": "",
+                            "sdk": "", "wireless": ":" in serial,
+                            "battery": None, "charging": False}
                     if state == "device":
                         if serial not in self.cache:
                             props = adb("shell",
@@ -251,6 +381,12 @@ class Scanner(QThread):
                             vals += [""] * (4 - len(vals))
                             self.cache[serial] = vals[:4]
                         info["model"], info["brand"], info["android"], info["sdk"] = self.cache[serial]
+                        # battery: refresh every 5 s so detection stays fast
+                        ts, lvl, chg = self.bat_cache.get(serial, (0, None, False))
+                        if time.time() - ts > 5:
+                            lvl, chg = battery_info(serial)
+                            self.bat_cache[serial] = (time.time(), lvl, chg)
+                        info["battery"], info["charging"] = lvl, chg
                     found[serial] = info
             self.devices.emit(found)
             for _ in range(10):
@@ -306,6 +442,121 @@ class CornerHandle(QWidget):
         p.drawArc(QRectF(-R, c - R, 2 * R, 2 * R), 0, 90 * 16)
         p.end()
 
+# ---------------- customizable border around the phone ----------------
+class BorderFrame(QWidget):
+    """Click-through colored ring around the phone screen; width/color come
+    from Settings -> Appearance."""
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.radius = 24
+        self.width_px = 0
+        self.color = ACCENT
+    def paintEvent(self, e):
+        if self.width_px <= 0: return
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(self.color)); pen.setWidthF(self.width_px)
+        p.setPen(pen); p.setBrush(Qt.NoBrush)
+        off = self.width_px / 2 + 0.5
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(off, off, -off, -off),
+                          self.radius, self.radius)
+        p.end()
+
+# ---------------- OLE drag & drop: APK install / file push ----------------
+CF_HDROP = 15
+TYMED_HGLOBAL = 1
+DROPEFFECT_COPY = 1
+
+class FORMATETC(ctypes.Structure):
+    _fields_ = [("cfFormat", ctypes.c_ushort), ("ptd", ctypes.c_void_p),
+                ("dwAspect", ctypes.c_uint), ("lindex", ctypes.c_int),
+                ("tymed", ctypes.c_uint)]
+
+class STGMEDIUM(ctypes.Structure):
+    _fields_ = [("tymed", ctypes.c_uint), ("hGlobal", ctypes.c_void_p),
+                ("pUnkForRelease", ctypes.c_void_p)]
+
+ole32 = ctypes.windll.ole32
+shell32 = ctypes.windll.shell32
+ole32.RegisterDragDrop.argtypes = [wintypes.HWND, ctypes.c_void_p]
+ole32.RegisterDragDrop.restype = ctypes.c_long
+ole32.RevokeDragDrop.argtypes = [wintypes.HWND]
+ole32.RevokeDragDrop.restype = ctypes.c_long
+ole32.ReleaseStgMedium.argtypes = [ctypes.POINTER(STGMEDIUM)]
+shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, ctypes.c_uint, wintypes.LPWSTR, ctypes.c_uint]
+shell32.DragQueryFileW.restype = ctypes.c_uint
+
+_QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+                         ctypes.POINTER(ctypes.c_void_p))
+_REF = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+_ENTER = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.c_uint, wintypes.POINT, ctypes.POINTER(ctypes.c_uint))
+_OVER = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_uint,
+                           wintypes.POINT, ctypes.POINTER(ctypes.c_uint))
+_LEAVE = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+_DROP = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p,
+                           ctypes.c_uint, wintypes.POINT, ctypes.POINTER(ctypes.c_uint))
+_GETDATA = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+                              ctypes.POINTER(FORMATETC), ctypes.POINTER(STGMEDIUM))
+
+class DropTarget:
+    """Our own IDropTarget on the scrcpy window. scrcpy's built-in APK install
+    silently fails on OEMs that restrict USB installs, so we handle drops
+    ourselves: APKs -> adb install, everything else -> phone Download folder."""
+    def __init__(self, on_files):
+        self.on_files = on_files
+        self._refs = 1
+        self._cbs = []
+        self._vt_arr = (ctypes.c_void_p * 7)(*self._build_vt())
+        class _Obj(ctypes.Structure):
+            _fields_ = [("lpVtbl", ctypes.POINTER(ctypes.c_void_p))]
+        self._obj = _Obj()
+        self._obj.lpVtbl = self._vt_arr
+        self.ptr = ctypes.addressof(self._obj)
+
+    def _build_vt(self):
+        def qi(this, iid, ppv):
+            ppv[0] = this; self._refs += 1; return 0
+        def addref(this):
+            self._refs += 1; return self._refs
+        def release(this):
+            self._refs -= 1; return self._refs
+        def enter(this, pdata, keys, pt, peff):
+            peff[0] = DROPEFFECT_COPY; return 0
+        def over(this, keys, pt, peff):
+            peff[0] = DROPEFFECT_COPY; return 0
+        def leave(this):
+            return 0
+        def drop(this, pdata, keys, pt, peff):
+            peff[0] = DROPEFFECT_COPY
+            files = self._files_from(pdata)
+            if files: self.on_files(files)
+            return 0
+        self._cbs = [_QI(qi), _REF(addref), _REF(release), _ENTER(enter),
+                     _OVER(over), _LEAVE(leave), _DROP(drop)]
+        return [ctypes.cast(cb, ctypes.c_void_p).value for cb in self._cbs]
+
+    def _files_from(self, pdata):
+        if not pdata: return []
+        vt = ctypes.cast(pdata, ctypes.POINTER(ctypes.c_void_p))[0]
+        slots = ctypes.cast(vt, ctypes.POINTER(ctypes.c_void_p))
+        getdata = _GETDATA(slots[3])  # IDataObject::GetData
+        fe = FORMATETC(CF_HDROP, None, 1, -1, TYMED_HGLOBAL)
+        med = STGMEDIUM()
+        if getdata(pdata, ctypes.byref(fe), ctypes.byref(med)) != 0 or not med.hGlobal:
+            return []
+        files = []
+        try:
+            n = shell32.DragQueryFileW(med.hGlobal, 0xFFFFFFFF, None, 0)
+            for i in range(n):
+                buf = ctypes.create_unicode_buffer(1024)
+                if shell32.DragQueryFileW(med.hGlobal, i, buf, 1024):
+                    files.append(buf.value)
+        finally:
+            ole32.ReleaseStgMedium(ctypes.byref(med))
+        return files
+
 # ---------------- phone window ----------------
 class PhoneWindow(QObject):
     """Controls one mirrored phone. The scrcpy window IS the phone screen
@@ -335,6 +586,12 @@ class PhoneWindow(QObject):
         self._screen_off = False
         self._status_text = ""
         self._drag = None
+        self._droptarget = None
+        self._drop_hr = None
+        self._hw_buttons = []
+        self._hotkeys = hotkey_settings()
+        self._kb_hook = None
+        self._kb_cb = None
         self._t_launch = time.time()
         self.title = f"PhoneMirror_{serial}_{os.getpid()}"
         self.model = info.get("model") or serial
@@ -443,6 +700,7 @@ class PhoneWindow(QObject):
             QToolButton:pressed {{ background: {ACCENT}; color: #06130b; }}
         """)
         bl = QVBoxLayout(self.bar); bl.setContentsMargins(7, 10, 7, 10); bl.setSpacing(7)
+        self._hw_list = []
         self.b_pin = QToolButton(); self.b_pin.setText("\U0001F4CC"); self.b_pin.setToolTip("Pin: keep window on top")
         self.b_pin.setFixedSize(36, 36); self.b_pin.setCursor(Qt.PointingHandCursor)
         self.b_pin.clicked.connect(self.toggle_pin)
@@ -464,6 +722,12 @@ class PhoneWindow(QObject):
         self.b_audio.clicked.connect(self.act_audio)
         bl.addWidget(self.b_audio, 0, Qt.AlignHCenter)
         self._sync_audio_btn()
+        self.b_apk = QToolButton(); self.b_apk.setText("\U0001F4E6"); self.b_apk.setFixedSize(36, 36)
+        self.b_apk.setToolTip("Install an APK on the phone (or drag && drop one onto the screen)")
+        self.b_apk.setCursor(Qt.PointingHandCursor)
+        self.b_apk.clicked.connect(self.act_install_apk)
+        bl.addWidget(self.b_apk, 0, Qt.AlignHCenter)
+        self._hw_buttons = [self.b_pin, self.b_screen, self.b_audio, self.b_apk] + self._hw_list
         self.bar.layout().activate()
         self.bar.setFixedWidth(52)
         self.bar.setFixedHeight(self.bar.sizeHint().height())
@@ -496,10 +760,17 @@ class PhoneWindow(QObject):
         self._hook_cb = HOOKPROC(self._mouse_hook)
         self._move_cursor = U32.LoadCursorW(None, 32646)  # IDC_SIZEALL
         self._hook = U32.SetWindowsHookExW(14, self._hook_cb, None, 0)
+        # customizable hotkeys (Settings -> Hotkeys), active while this mirror
+        # is the foreground window
+        self._kb_cb = HOOKPROC(self._kb_hook_fn)
+        self._kb_hook = U32.SetWindowsHookExW(13, self._kb_cb, None, 0)
 
         # accent outline shown around the screen while pinned
         self.pin_frame = PinFrame()
         self.pin_frame.hide()
+        # user-customizable border (Settings -> Appearance)
+        self.border_frame = BorderFrame()
+        self.border_frame.hide()
 
         # right-edge arrow tab: tap to expand / collapse the floating button bar
         self.arrow = self._tool()
@@ -522,6 +793,8 @@ class PhoneWindow(QObject):
         self.backdrop.setStyleSheet("background: #000;")
         self.backdrop.hide()
 
+        self._style_overlays()
+        self.apply_appearance()
         self._launch()
         self._set_status("Starting mirror\u2026")
 
@@ -537,7 +810,7 @@ class PhoneWindow(QObject):
         adb("shell", "input", "keyevent", "224", serial=self.serial, timeout=3)
         import tempfile
         self._log = open(os.path.join(tempfile.gettempdir(),
-                                    f"phonemirror_{self.serial}.log"), "ab")
+                                    f"phonemirror_{safe_name(self.serial)}.log"), "ab")
         self._t_launch = time.time()
         args = [SCRCPY, "-s", self.serial, f"--window-title={self.title}", "--stay-awake",
                 "--window-borderless", "--window-x=-32000", "--window-y=-32000"]
@@ -635,8 +908,14 @@ class PhoneWindow(QObject):
         for t in (self.t_find, self.t_place, self.t_tick, self.t_alive, self.t_orient): t.stop()
         if self._hook:
             U32.UnhookWindowsHookEx(self._hook); self._hook = None
+        if self._kb_hook:
+            U32.UnhookWindowsHookEx(self._kb_hook); self._kb_hook = None
+        if self.hwnd:
+            try: ole32.RevokeDragDrop(self.hwnd)
+            except Exception: pass
         for w in (self.topbar, self.toparrow, self.caption, self.bar, self.status,
-                  *self.handles, self.arrow, self.backdrop, self.pin_frame): w.close()
+                  *self.handles, self.arrow, self.backdrop, self.pin_frame,
+                  self.border_frame): w.close()
         if self.rotated:
             adb("shell", "wm", "set-user-rotation", "free", serial=self.serial)
             adb("shell", "wm", "set-fix-to-user-rotation", "disabled", serial=self.serial)
@@ -667,6 +946,7 @@ class PhoneWindow(QObject):
         if color: b.setStyleSheet(f"color: {color};")
         b.clicked.connect(lambda: POOL.start(Job(fn)))
         layout.addWidget(b, 0, Qt.AlignHCenter)
+        self._hw_list.append(b)
 
     def _find(self):
         if self.closing: return
@@ -684,6 +964,7 @@ class PhoneWindow(QObject):
         U32.SetWindowTextW(self.hwnd, self.model)
         self._placed = True
         self._own_overlays()
+        self._register_drop()
         self._apply()
         self._set_status("")
         self._sync_overlays()
@@ -691,7 +972,7 @@ class PhoneWindow(QObject):
 
     def _overlays(self):
         return (self.topbar, self.toparrow, self.caption, self.bar, self.arrow,
-                *self.handles, self.status, self.pin_frame)
+                *self.handles, self.status, self.pin_frame, self.border_frame)
 
     def _own_overlays(self):
         # make every control an OWNED window of the scrcpy screen: Windows then
@@ -726,6 +1007,8 @@ class PhoneWindow(QObject):
         scr = QApplication.primaryScreen().availableGeometry()
         self.pin_frame.setGeometry(g)
         self.pin_frame.radius = self._radius()
+        self.border_frame.setGeometry(g)
+        self.border_frame.radius = self._radius()
         # window controls float above the top edge (inside it in fullscreen)
         ty = g.y() + 6 if self._full else g.y() - self.topbar.height() - 6
         if ty < scr.top() + 2: ty = g.y() + 6
@@ -776,11 +1059,12 @@ class PhoneWindow(QObject):
             self.status.hide()
         if not self._placed or not self.hwnd:
             for w in (self.topbar, self.toparrow, self.caption, self.bar,
-                      *self.handles, self.arrow, self.pin_frame): w.hide()
+                      *self.handles, self.arrow, self.pin_frame, self.border_frame): w.hide()
             return
         if U32.IsIconic(self.hwnd):
             for w in (self.topbar, self.toparrow, self.caption, self.bar,
-                      *self.handles, self.arrow, self.status, self.pin_frame): w.hide()
+                      *self.handles, self.arrow, self.status, self.pin_frame,
+                      self.border_frame): w.hide()
             return
         # controls are always visible while the mirror is open
         self.arrow.show()
@@ -800,6 +1084,10 @@ class PhoneWindow(QObject):
             self.pin_frame.show()
         else:
             self.pin_frame.hide()
+        if self.border_frame.width_px > 0:
+            self.border_frame.show()
+        else:
+            self.border_frame.hide()
         self._place_overlays()
         # controls are owned by the scrcpy window (see _own_overlays), so they
         # live in exactly the same z-order band as the phone screen: above it,
@@ -812,8 +1100,8 @@ class PhoneWindow(QObject):
         # topmost exactly when the phone is pinned. (SetWindowPos(x, H) places x
         # BELOW H, so insert against the window currently above the phone.)
         prev = U32.GetWindow(self.hwnd, 3)  # GW_HWNDPREV
-        for w in (self.status, self.caption, self.topbar, self.toparrow, self.bar,
-                  self.arrow, self.pin_frame, *self.handles):
+        for w in (self.border_frame, self.status, self.caption, self.topbar, self.toparrow,
+                  self.bar, self.arrow, self.pin_frame, *self.handles):
             if w.isVisible():
                 h = int(w.winId())
                 U32.SetWindowPos(h, prev if prev else 0, 0, 0, 0, 0,
@@ -857,7 +1145,8 @@ class PhoneWindow(QObject):
     def toggle_pin(self):
         self._pinned = not self._pinned
         if self._pinned:
-            self.b_pin.setStyleSheet(f"background: {ACCENT}; color: #06130b; border-radius: 18px;")
+            self.b_pin.setStyleSheet(f"background: {ACCENT}; color: #06130b; "
+                                     f"border-radius: {self.b_pin.width() // 2}px;")
             self.b_pin.setToolTip("Unpin: stop keeping on top")
             msg = "\U0001F4CC Pinned — phone stays on top of other windows"
         else:
@@ -1196,13 +1485,158 @@ class PhoneWindow(QObject):
     def act_audio(self):
         self.set_audio_mode("pc" if self.audio_mode == "phone" else "phone")
 
+    # ---- drag & drop: APK install / file push ----
+    def _register_drop(self):
+        if not self.hwnd: return
+        try:
+            ole32.RevokeDragDrop(self.hwnd)  # replace scrcpy's own drop handler
+            self._droptarget = DropTarget(self._on_dropped_files)
+            self._drop_hr = ole32.RegisterDragDrop(self.hwnd, self._droptarget.ptr)
+        except Exception:
+            self._drop_hr = -1
+
+    def _on_dropped_files(self, files):
+        if self.closing: return
+        POOL.start(Job(lambda: self._handle_dropped_files(files)))
+
+    def _handle_dropped_files(self, files):
+        for path in files:
+            if self.closing: return
+            if not os.path.isfile(path): continue
+            name = os.path.basename(path)
+            if path.lower().endswith(".apk"):
+                self._install_apk(path, name)
+            else:
+                QTimer.singleShot(0, self, lambda n=name: self._toast(f"Copying {n} to phone\u2026", DIM))
+                out = adb("push", path, "/sdcard/Download/", serial=self.serial, timeout=600)
+                ok = "file pushed" in out.lower() or "files pushed" in out.lower()
+                QTimer.singleShot(0, self, lambda n=name, ok=ok: self._toast(
+                    f"{n} \u2192 phone's Download folder" if ok else f"Couldn't copy {n}",
+                    ACCENT if ok else "#ffb020"))
+
+    def _install_apk(self, path, name=None):
+        name = name or os.path.basename(path)
+        QTimer.singleShot(0, self, lambda n=name: self._toast(f"Installing {n}\u2026", DIM))
+        out = adb("install", "-r", "-d", path, serial=self.serial, timeout=600)
+        if "success" in out.lower():
+            QTimer.singleShot(0, self, lambda n=name: self._toast(f"Installed {n} \u2713", ACCENT))
+        else:
+            low = out.lower()
+            hint = ""
+            if "user_restricted" in low or "install_failed" in low or "security" in low:
+                hint = " \u2014 enable \u201cInstall via USB\u201d in Developer options"
+            elif not out.strip():
+                hint = " \u2014 phone not reachable"
+            QTimer.singleShot(0, self, lambda h=hint: self._toast("APK install failed" + h, "#ffb020"))
+
+    def act_install_apk(self):
+        path, _ = QFileDialog.getOpenFileName(None, "Install APK on the phone", "",
+                                              "Android apps (*.apk);;All files (*)")
+        if path:
+            POOL.start(Job(lambda: self._install_apk(path)))
+
+    # ---- customizable hotkeys (active while this mirror is foreground) ----
+    def apply_hotkeys(self):
+        self._hotkeys = hotkey_settings()
+        hk = self._hotkeys
+        def tip(base, a):
+            t = hotkey_text(hk.get(a))
+            return base + (f"  ({t})" if t != "None" else "")
+        self._hw_list[0].setToolTip(tip("Power / wake screen", "power"))
+        self._hw_list[1].setToolTip(tip("Volume up", "volup"))
+        self._hw_list[2].setToolTip(tip("Volume down", "voldown"))
+        self._hw_list[6].setToolTip(tip("Rotate screen", "rotate"))
+        self._sync_screen_btn()
+        t = hotkey_text(hk.get("screen"))
+        if t != "None":
+            self.b_screen.setToolTip(self.b_screen.toolTip() + f"  ({t})")
+
+    def _kb_hook_fn(self, nCode, wParam, lParam):
+        if nCode >= 0 and self.hwnd and not self.closing and self._placed:
+            if wParam in (0x100, 0x104) and U32.GetForegroundWindow() == self.hwnd:
+                kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                if not (kb.flags & 0x80):  # LLKHF_UP - ignore key-up
+                    mods = ((1 if U32.GetAsyncKeyState(0x11) & 0x8000 else 0)
+                            | (2 if U32.GetAsyncKeyState(0x12) & 0x8000 else 0)
+                            | (4 if U32.GetAsyncKeyState(0x10) & 0x8000 else 0))
+                    for act, b in self._hotkeys.items():
+                        if b and b["vk"] and b["vk"] == kb.vkCode and b["mods"] == mods:
+                            QTimer.singleShot(0, self, lambda a=act: self._hotkey_action(a))
+                            return 1
+        return U32.CallNextHookEx(None, nCode, wParam, lParam)
+
+    def _hotkey_action(self, a):
+        if self.closing: return
+        if a == "power": POOL.start(Job(self.act_power))
+        elif a == "volup": POOL.start(Job(lambda: self.key(24)))
+        elif a == "voldown": POOL.start(Job(lambda: self.key(25)))
+        elif a == "rotate": self.act_rotate()
+        elif a == "screen": self.act_screen()
+
+    # ---- appearance (theme / opacity / button size / border) ----
+    def _style_overlays(self):
+        ap = appearance_setting()
+        p = palette(ap["theme"])
+        a = int(ap["opacity"] * 255 / 100)
+        c = QColor(p["panel"]); panel = f"rgba({c.red()},{c.green()},{c.blue()},{a})"
+        c2 = QColor(p["card2"]); card2 = f"rgba({c2.red()},{c2.green()},{c2.blue()},{a})"
+        txt, dim, brd = p["text"], p["dim"], p["border"]
+        self.topbar.setStyleSheet(f"""
+            QWidget#topbar {{ background: {panel}; border: 1px solid {brd}; border-radius: 15px; }}
+            QLabel {{ color: {dim}; font-size: 11px; background: transparent; border: none; }}
+            QToolButton {{ background: transparent; border: none; border-radius: 9px;
+                color: {dim}; font-size: 13px; padding: 2px 6px; }}
+            QToolButton:hover {{ background: {card2}; color: {txt}; }}
+        """)
+        self.toparrow.setStyleSheet(f"background: {panel}; border: 1px solid {brd}; border-radius: 11px;")
+        self.toparrow_lbl.setStyleSheet(f"color: {txt}; font-size: 14px; background: transparent; border: none;")
+        self.arrow.setStyleSheet(f"background: {panel}; border: 1px solid {brd}; border-radius: 11px;")
+        self.arrow_lbl.setStyleSheet(f"color: {txt}; font-size: 18px; background: transparent; border: none;")
+        self.caption.setStyleSheet(f"""
+            QWidget#caption {{ background: {panel}; border: 1px solid {brd}; border-radius: 10px; }}
+            QToolButton {{ background: transparent; border: none; border-radius: 8px;
+                color: {dim}; font-size: 13px; padding: 4px 10px; }}
+            QToolButton:hover {{ background: {card2}; color: {txt}; }}
+            QToolButton#capclose:hover {{ background: #e81123; color: #fff; }}
+        """)
+        px = {"small": 30, "medium": 36, "large": 44}[ap["button_size"]]
+        fs = {30: 13, 36: 15, 44: 18}[px]
+        self.bar.setStyleSheet(f"""
+            QWidget#sidebar {{ background: {panel}; border: 1px solid {brd}; border-radius: 20px; }}
+            QToolButton {{ background: {card2}; border: 1px solid {brd}; border-radius: {px // 2}px;
+                color: {txt}; font-size: {fs}px; }}
+            QToolButton:hover {{ border-color: {ACCENT}; background: {p['hover']}; }}
+            QToolButton:pressed {{ background: {ACCENT}; color: #06130b; }}
+        """)
+
+    def apply_appearance(self):
+        ap = appearance_setting()
+        self._style_overlays()
+        px = {"small": 30, "medium": 36, "large": 44}[ap["button_size"]]
+        for b in self._hw_buttons:
+            b.setFixedSize(px, px)
+        self.bar.layout().activate()
+        self.bar.setFixedWidth(px + 16)
+        self.bar.setFixedHeight(self.bar.sizeHint().height())
+        round_hwnd(int(self.bar.winId()), self.bar.width(), self.bar.height(), 40)
+        self.border_frame.width_px = ap["border_width"]
+        self.border_frame.color = ap["border_color"]
+        self.border_frame.update()
+        self.apply_hotkeys()
+        self._sync_overlays()
+
 # ---------------- device card ----------------
 class DeviceCard(QFrame):
-    def __init__(self, serial, info, open_fn, is_open, stop_fn=None):
+    def __init__(self, serial, info, open_fn, is_open, stop_fn=None, disconnect_fn=None):
         super().__init__()
-        self.setObjectName("card"); self.setFixedSize(230, 352 if is_open else 310)
-        v = QVBoxLayout(self); v.setContentsMargins(18, 20, 18, 18); v.setSpacing(6)
-        icon = QLabel(); icon.setPixmap(phone_pixmap(64, 84)); icon.setAlignment(Qt.AlignCenter)
+        self.serial = serial
+        self.setObjectName("card")
+        wireless = info.get("wireless", False)
+        h = 348 if not is_open else 390
+        if wireless and state_ok(info): h += 40
+        self.setFixedSize(230, h)
+        v = QVBoxLayout(self); v.setContentsMargins(18, 18, 18, 16); v.setSpacing(5)
+        icon = QLabel(); icon.setPixmap(phone_pixmap(60, 80)); icon.setAlignment(Qt.AlignCenter)
         v.addWidget(icon)
         state = info["state"]
         model = info.get("model") or serial
@@ -1212,12 +1646,18 @@ class DeviceCard(QFrame):
         sub = info.get("brand", "")
         if info.get("android"): sub += f"  \u2022  Android {info['android']}"
         s = QLabel(sub.strip(" \u2022")); s.setAlignment(Qt.AlignCenter)
-        s.setStyleSheet(f"color:{DIM}; font-size:12px;"); v.addWidget(s)
-        ser = QLabel(serial); ser.setAlignment(Qt.AlignCenter)
-        ser.setStyleSheet(f"color:{DIM}; font-size:10px;"); v.addWidget(ser)
+        p = palette(load_settings().get("theme", "dark"))
+        s.setStyleSheet(f"color:{p['dim']}; font-size:12px;"); v.addWidget(s)
+        ser = QLabel(("\U0001F4F6 " if wireless else "") + serial)
+        ser.setAlignment(Qt.AlignCenter)
+        ser.setStyleSheet(f"color:{p['dim']}; font-size:10px;"); v.addWidget(ser)
+        self.bat_lbl = QLabel(""); self.bat_lbl.setAlignment(Qt.AlignCenter)
+        self.set_battery(info.get("battery"), info.get("charging", False))
+        v.addWidget(self.bat_lbl)
         v.addStretch()
         if state == "device":
-            pill = QLabel("\u25cf Connected"); pill.setStyleSheet(f"color:{ACCENT}; font-size:12px;")
+            pill = QLabel("\u25cf Connected" + (" \u00b7 Wi-Fi" if wireless else ""))
+            pill.setStyleSheet(f"color:{ACCENT}; font-size:12px;")
         elif state == "unauthorized":
             pill = QLabel("\u25cf Tap \u201cAllow USB debugging\u201d on the phone")
             pill.setStyleSheet("color:#f0b429; font-size:11px;"); pill.setWordWrap(True)
@@ -1236,6 +1676,170 @@ class DeviceCard(QFrame):
             stop.setToolTip("End the stream and close the phone window")
             stop.clicked.connect(lambda: stop_fn(serial))
             v.addWidget(stop)
+        if wireless and state == "device" and disconnect_fn:
+            disc = QPushButton("Disconnect Wi-Fi")
+            disc.setObjectName("ghost"); disc.setCursor(Qt.PointingHandCursor)
+            disc.setToolTip("Disconnect this wireless device (adb disconnect)")
+            disc.clicked.connect(lambda: disconnect_fn(serial))
+            v.addWidget(disc)
+
+    def set_battery(self, level, charging):
+        if level is None:
+            self.bat_lbl.setText("")
+            return
+        color = ACCENT if level > 50 else ("#f0b429" if level > 20 else "#ff6b6b")
+        icon = "\u26a1" if charging else "\U0001F50B"
+        self.bat_lbl.setText(f"{icon} {level}%" + (" \u00b7 charging" if charging else ""))
+        self.bat_lbl.setStyleSheet(f"color:{color}; font-size:12px; font-weight:600;")
+
+def state_ok(info):
+    return info.get("state") == "device"
+
+# ---------------- Wi-Fi connect dialog ----------------
+class WifiDialog(QDialog):
+    def __init__(self, parent=None, devices=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} — Connect over Wi-Fi")
+        self.setWindowIcon(app_icon())
+        self.setFixedSize(520, 640)
+        th = load_settings().get("theme", "dark")
+        p = palette(th)
+        self.setStyleSheet(build_style(th) + f"""
+            QFrame#sec {{ background: {p['card']}; border: 1px solid {p['border']}; border-radius: 14px; }}
+        """)
+        v = QVBoxLayout(self); v.setContentsMargins(22, 18, 22, 16); v.setSpacing(10)
+        t = QLabel("Connect over Wi-Fi"); t.setStyleSheet("font-size:18px; font-weight:700;")
+        v.addWidget(t)
+        sub = QLabel("Mirror without a cable. Both methods need USB debugging enabled; "
+                     "the phone and this PC must be on the same Wi-Fi network.")
+        sub.setWordWrap(True); sub.setStyleSheet(f"color:{DIM}; font-size:12px;")
+        v.addWidget(sub)
+
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
+        host = QWidget(); sv = QVBoxLayout(host); sv.setContentsMargins(0, 0, 6, 0); sv.setSpacing(10)
+
+        # --- method 1: quick connect via USB ---
+        f1 = QFrame(); f1.setObjectName("sec")
+        a = QVBoxLayout(f1); a.setContentsMargins(16, 14, 16, 14); a.setSpacing(7)
+        h1 = QLabel("\u2460 Quick connect — phone plugged in via USB")
+        h1.setStyleSheet("font-weight:600; font-size:13px;"); a.addWidget(h1)
+        d1 = QLabel("Steps: keep the USB cable connected \u2192 pick the phone \u2192 tap "
+                    "\u201cGo wireless\u201d. Once it shows as connected you can unplug the cable.")
+        d1.setWordWrap(True); d1.setStyleSheet(f"color:{DIM}; font-size:11px;"); a.addWidget(d1)
+        row = QHBoxLayout(); row.setSpacing(8)
+        self.usb_combo = QComboBox()
+        usb = [s for s, i in (devices or {}).items()
+               if i.get("state") == "device" and ":" not in s]
+        for s in usb:
+            self.usb_combo.addItem((devices[s].get("model") or s) + f"  ({s})", s)
+        if not usb: self.usb_combo.addItem("No USB phone connected", "")
+        row.addWidget(self.usb_combo, 1)
+        b_go = QPushButton("Go wireless"); b_go.setObjectName("primary")
+        b_go.setCursor(Qt.PointingHandCursor); b_go.clicked.connect(self._quick)
+        row.addWidget(b_go); a.addLayout(row)
+        sv.addWidget(f1)
+
+        # --- method 2: Android 11+ wireless debugging ---
+        f2 = QFrame(); f2.setObjectName("sec")
+        b = QVBoxLayout(f2); b.setContentsMargins(16, 14, 16, 14); b.setSpacing(7)
+        h2 = QLabel("\u2461 Android 11+ — Wireless debugging (no cable)")
+        h2.setStyleSheet("font-weight:600; font-size:13px;"); b.addWidget(h2)
+        d2 = QLabel("On the phone: Settings \u2192 Developer options \u2192 Wireless debugging "
+                    "\u2192 turn it on \u2192 \u201cPair device with pairing code\u201d. Enter the "
+                    "IP:port and code shown there, tap Pair. Then connect using the IP:port "
+                    "on the main Wireless debugging screen (a different port).")
+        d2.setWordWrap(True); d2.setStyleSheet(f"color:{DIM}; font-size:11px;"); b.addWidget(d2)
+        pr = QHBoxLayout(); pr.setSpacing(8)
+        self.pair_host = QLineEdit(); self.pair_host.setPlaceholderText("Pairing IP:port (e.g. 192.168.1.42:37123)")
+        self.pair_code = QLineEdit(); self.pair_code.setPlaceholderText("6-digit code")
+        self.pair_code.setFixedWidth(110)
+        b_pair = QPushButton("Pair"); b_pair.setObjectName("ghost")
+        b_pair.setCursor(Qt.PointingHandCursor); b_pair.clicked.connect(self._pair)
+        pr.addWidget(self.pair_host, 1); pr.addWidget(self.pair_code); pr.addWidget(b_pair)
+        b.addLayout(pr)
+        sv.addWidget(f2)
+
+        # --- connect to an IP:port ---
+        f3 = QFrame(); f3.setObjectName("sec")
+        c = QVBoxLayout(f3); c.setContentsMargins(16, 14, 16, 14); c.setSpacing(7)
+        h3 = QLabel("\u2462 Connect to the phone")
+        h3.setStyleSheet("font-weight:600; font-size:13px;"); c.addWidget(h3)
+        d3 = QLabel("After pairing (or after Quick connect), enter the phone's IP:port. "
+                    "Classic mode uses port 5555; Wireless debugging shows its own port.")
+        d3.setWordWrap(True); d3.setStyleSheet(f"color:{DIM}; font-size:11px;"); c.addWidget(d3)
+        cr = QHBoxLayout(); cr.setSpacing(8)
+        self.conn_host = QLineEdit(); self.conn_host.setPlaceholderText("IP:port (e.g. 192.168.1.42:5555)")
+        b_conn = QPushButton("Connect"); b_conn.setObjectName("primary")
+        b_conn.setCursor(Qt.PointingHandCursor); b_conn.clicked.connect(self._connect)
+        cr.addWidget(self.conn_host, 1); cr.addWidget(b_conn); c.addLayout(cr)
+        sv.addWidget(f3)
+        sv.addStretch()
+        scroll.setWidget(host); v.addWidget(scroll, 1)
+
+        self.result = QLabel(""); self.result.setWordWrap(True)
+        self.result.setStyleSheet(f"color:{DIM}; font-size:12px;")
+        v.addWidget(self.result)
+        row = QHBoxLayout(); row.addStretch()
+        ok = QPushButton("Done"); ok.setObjectName("primary")
+        ok.setCursor(Qt.PointingHandCursor); ok.clicked.connect(self.accept)
+        row.addWidget(ok); v.addLayout(row)
+
+    def _say(self, msg, ok=True):
+        self.result.setStyleSheet(f"color:{ACCENT if ok else '#f0b429'}; font-size:12px;")
+        self.result.setText(msg)
+
+    def _quick(self):
+        serial = self.usb_combo.currentData()
+        if not serial:
+            self._say("Connect a phone via USB first (with USB debugging allowed).", False); return
+        self._say("Switching the phone to wireless mode\u2026")
+        def work():
+            ok, out = wifi_tcpip(serial)
+            # adbd restarts in TCP mode; the device may be briefly unreachable
+            ip = ""
+            for _ in range(8):
+                time.sleep(1.2)
+                ip = wifi_ip(serial)
+                if ip: break
+            if not ip:
+                QTimer.singleShot(0, self, lambda: self._say(
+                    "Couldn't read the phone's Wi-Fi IP. Make sure Wi-Fi is on, then use method 2/3.", False))
+                return
+            hostport = f"{ip}:5555"
+            # Wake the screen so the Wi-Fi radio stays active during connect.
+            adb("shell", "input", "keyevent", "224", serial=serial)
+            ok2, out2 = wifi_connect(hostport)
+            QTimer.singleShot(0, self, lambda: (
+                self.conn_host.setText(hostport),
+                self._say(f"Connected to {hostport} \u2713 — it now appears in the device list. "
+                          "You can unplug the USB cable." if ok2
+                          else f"Phone is at {hostport} but connect failed: {out2}", ok2)))
+        POOL.start(Job(work))
+
+    def _pair(self):
+        host = self.pair_host.text().strip()
+        code = self.pair_code.text().strip()
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", host) or not code:
+            self._say("Enter the pairing IP:port and the 6-digit code shown on the phone.", False); return
+        self._say("Pairing\u2026")
+        def work():
+            ok, out = wifi_pair(host, code)
+            QTimer.singleShot(0, self, lambda: self._say(
+                "Paired \u2713 — now tap Connect with the IP:port from the Wireless debugging screen."
+                if ok else f"Pairing failed: {out.splitlines()[-1] if out else 'unknown error'}", ok))
+        POOL.start(Job(work))
+
+    def _connect(self):
+        host = self.conn_host.text().strip()
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", host):
+            self._say("Enter a valid IP:port (e.g. 192.168.1.42:5555).", False); return
+        self._say(f"Connecting to {host}\u2026")
+        def work():
+            ok, out = wifi_connect(host)
+            QTimer.singleShot(0, self, lambda: self._say(
+                f"Connected to {host} \u2713 — it now appears in the device list." if ok
+                else f"Couldn't connect: {out}. Check the IP/port and that both devices are on the same Wi-Fi.", ok))
+        POOL.start(Job(work))
 
 # ---------------- setup guide ----------------
 class SetupGuide(QFrame):
@@ -1263,33 +1867,51 @@ class SetupGuide(QFrame):
             b = QLabel(body); b.setStyleSheet(f"color:{DIM};"); b.setWordWrap(True); col.addWidget(b)
             row.addLayout(col, 1); v.addLayout(row)
         tip = QLabel("Still nothing? Try another cable or USB port, install your phone brand's USB driver, "
-                     "or in Developer options tap \u201cRevoke USB debugging authorizations\u201d and reconnect.")
+                     "or in Developer options tap \u201cRevoke USB debugging authorizations\u201d and reconnect. "
+                     "Prefer no cable? Use the \U0001F4F6 Wi-Fi button at the top to connect wirelessly.")
         tip.setWordWrap(True); tip.setStyleSheet(f"color:{DIM}; font-size:12px; background:{CARD2}; border-radius:10px; padding:10px;")
         v.addWidget(tip)
 
 # ---------------- main window ----------------
 # ---------------- settings dialog ----------------
 class SettingsDialog(QDialog):
-    def __init__(self, parent=None, on_change=None):
+    def __init__(self, parent=None, on_change=None, on_appearance=None):
         super().__init__(parent)
         self.on_change = on_change
+        self.on_appearance = on_appearance
         self._update = None
+        self._capturing = None
         self.setWindowTitle(f"{APP_NAME} — Settings")
         self.setWindowIcon(app_icon())
-        self.setFixedSize(470, 600)
-        self.setStyleSheet(STYLE + f"""
-            QFrame#opt {{ background: {CARD2}; border: 2px solid {BORDER}; border-radius: 14px; }}
-            QFrame#opt:hover {{ border-color: {DIM}; }}
-            QFrame#optsel {{ background: #10241a; border: 2px solid {ACCENT}; border-radius: 14px; }}
+        self.setFixedSize(500, 680)
+        th = load_settings().get("theme", "dark")
+        p = palette(th)
+        self.setStyleSheet(build_style(th) + f"""
+            QFrame#opt {{ background: {p['card2']}; border: 2px solid {p['border']}; border-radius: 14px; }}
+            QFrame#opt:hover {{ border-color: {p['dim']}; }}
+            QFrame#optsel {{ background: {'#10241a' if th == 'dark' else '#e2f7ec'};
+                border: 2px solid {ACCENT}; border-radius: 14px; }}
             QPushButton#link {{ background: transparent; border: none; color: {ACCENT};
                 font-size: 12px; padding: 2px 4px; }}
             QPushButton#link:hover {{ color: #5fe89d; }}
+            QPushButton#key {{ background: {p['card2']}; border: 1px solid {p['border']};
+                border-radius: 8px; padding: 5px 12px; font-weight: 600; color: {p['text']}; }}
+            QPushButton#key:hover {{ border-color: {ACCENT}; }}
+            QPushButton#sz {{ background: {p['card2']}; border: 1px solid {p['border']};
+                border-radius: 8px; padding: 6px 14px; color: {p['text']}; }}
+            QPushButton#szsel {{ background: {ACCENT}; border: none; border-radius: 8px;
+                padding: 6px 14px; color: #06130b; font-weight: 600; }}
         """)
-        v = QVBoxLayout(self); v.setContentsMargins(24, 20, 24, 18); v.setSpacing(9)
+        v = QVBoxLayout(self); v.setContentsMargins(24, 18, 24, 16); v.setSpacing(9)
         t = QLabel("Settings"); t.setStyleSheet("font-size:18px; font-weight:700;")
         v.addWidget(t)
+
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
+        host = QWidget(); sv = QVBoxLayout(host); sv.setContentsMargins(0, 0, 8, 0); sv.setSpacing(9)
+
+        # ---- Audio ----
         a = QLabel("Audio output — tap to select"); a.setStyleSheet("font-size:13px; font-weight:600;")
-        v.addWidget(a)
+        sv.addWidget(a)
         self.opts = {}
         for key, icon, name, desc in (
                 ("phone", "\U0001F4F1", "Phone", "Sound plays on the phone (default)"),
@@ -1300,27 +1922,108 @@ class SettingsDialog(QDialog):
             ic = QLabel(icon); ic.setStyleSheet("font-size:22px; background:transparent; border:none;")
             h.addWidget(ic)
             tv = QVBoxLayout(); tv.setSpacing(2)
-            nm = QLabel(name); nm.setStyleSheet("font-size:14px; font-weight:600; background:transparent; border:none;")
-            ds = QLabel(desc); ds.setStyleSheet(f"color:{DIM}; font-size:11px; background:transparent; border:none;")
+            nm = QLabel(name); nm.setStyleSheet(f"font-size:14px; font-weight:600; background:transparent; border:none; color:{p['text']};")
+            ds = QLabel(desc); ds.setStyleSheet(f"color:{p['dim']}; font-size:11px; background:transparent; border:none;")
             tv.addWidget(nm); tv.addWidget(ds); h.addLayout(tv, 1)
             chk = QLabel(); chk.setFixedSize(24, 24); chk.setAlignment(Qt.AlignCenter)
             h.addWidget(chk)
             f.mousePressEvent = lambda e, k=key: self._select(k)
-            v.addWidget(f)
+            sv.addWidget(f)
             self.opts[key] = (f, nm, chk)
         note = QLabel("On phones older than Android 11 the sound always stays on the phone. "
                       "Changes apply to open mirrors immediately.")
-        note.setWordWrap(True); note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        v.addWidget(note)
+        note.setWordWrap(True); note.setStyleSheet(f"color:{p['dim']}; font-size:11px;")
+        sv.addWidget(note)
+
+        # ---- Appearance ----
+        sv.addWidget(self._line())
+        ap = QLabel("Appearance"); ap.setStyleSheet("font-size:13px; font-weight:600;")
+        sv.addWidget(ap)
+        apset = appearance_setting()
+        tr = QHBoxLayout(); tr.setSpacing(8)
+        self.theme_opts = {}
+        for key, icon, name in (("dark", "\U0001F319", "Dark"), ("light", "\u2600", "Light")):
+            f = QFrame(); f.setObjectName("opt"); f.setFixedHeight(44)
+            f.setCursor(Qt.PointingHandCursor)
+            h = QHBoxLayout(f); h.setContentsMargins(12, 4, 12, 4); h.setSpacing(8)
+            ic = QLabel(icon); ic.setStyleSheet("font-size:16px; background:transparent; border:none;")
+            nm = QLabel(name); nm.setStyleSheet(f"font-size:13px; font-weight:600; background:transparent; border:none; color:{p['text']};")
+            chk = QLabel(); chk.setFixedSize(20, 20); chk.setAlignment(Qt.AlignCenter)
+            h.addWidget(ic); h.addWidget(nm); h.addStretch(); h.addWidget(chk)
+            f.mousePressEvent = lambda e, k=key: self._select_theme(k)
+            tr.addWidget(f)
+            self.theme_opts[key] = (f, nm, chk)
+        sv.addLayout(tr)
+
+        orow = QHBoxLayout(); orow.setSpacing(10)
+        ol = QLabel("Control-bar opacity"); ol.setStyleSheet("font-size:12px;")
+        self.op_slider = QSlider(Qt.Horizontal); self.op_slider.setRange(40, 100)
+        self.op_slider.setValue(apset["opacity"])
+        self.op_val = QLabel(f"{apset['opacity']}%"); self.op_val.setFixedWidth(40)
+        self.op_val.setStyleSheet(f"color:{p['dim']}; font-size:12px;")
+        self.op_slider.valueChanged.connect(self._opacity_changed)
+        orow.addWidget(ol); orow.addWidget(self.op_slider, 1); orow.addWidget(self.op_val)
+        sv.addLayout(orow)
+
+        srow = QHBoxLayout(); srow.setSpacing(8)
+        sl = QLabel("Button size"); sl.setStyleSheet("font-size:12px;")
+        srow.addWidget(sl); srow.addStretch()
+        self.sz_btns = {}
+        for key, name in (("small", "Small"), ("medium", "Medium"), ("large", "Large")):
+            b = QPushButton(name); b.setObjectName("sz"); b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _, k=key: self._select_size(k))
+            srow.addWidget(b); self.sz_btns[key] = b
+        sv.addLayout(srow)
+
+        brow = QHBoxLayout(); brow.setSpacing(10)
+        bl = QLabel("Phone border"); bl.setStyleSheet("font-size:12px;")
+        self.bd_slider = QSlider(Qt.Horizontal); self.bd_slider.setRange(0, 8)
+        self.bd_slider.setValue(apset["border_width"])
+        self.bd_val = QLabel(f"{apset['border_width']} px"); self.bd_val.setFixedWidth(40)
+        self.bd_val.setStyleSheet(f"color:{p['dim']}; font-size:12px;")
+        self.bd_slider.valueChanged.connect(self._border_changed)
+        self.bd_color = QPushButton(); self.bd_color.setFixedSize(28, 22)
+        self.bd_color.setCursor(Qt.PointingHandCursor)
+        self.bd_color.setToolTip("Border color")
+        self.bd_color.clicked.connect(self._pick_border_color)
+        brow.addWidget(bl); brow.addWidget(self.bd_slider, 1); brow.addWidget(self.bd_val)
+        brow.addWidget(self.bd_color)
+        sv.addLayout(brow)
+        bnote = QLabel("Border draws a colored ring around the phone screen (0 = off).")
+        bnote.setStyleSheet(f"color:{p['dim']}; font-size:11px;"); sv.addWidget(bnote)
+
+        # ---- Hotkeys ----
+        sv.addWidget(self._line())
+        hk = QLabel("Hotkeys — active while the mirror window is focused")
+        hk.setStyleSheet("font-size:13px; font-weight:600;"); sv.addWidget(hk)
+        self.hk_btns = {}
+        hks = hotkey_settings()
+        for act in HOTKEY_ACTIONS:
+            row = QHBoxLayout(); row.setSpacing(8)
+            lbl = QLabel(HOTKEY_LABELS[act]); lbl.setStyleSheet("font-size:12px;")
+            btn = QPushButton(hotkey_text(hks[act])); btn.setObjectName("key")
+            btn.setCursor(Qt.PointingHandCursor); btn.setFixedWidth(130)
+            btn.setToolTip("Click, then press the key combination you want")
+            btn.clicked.connect(lambda _, a=act: self._start_capture(a))
+            row.addWidget(lbl); row.addStretch(); row.addWidget(btn)
+            sv.addLayout(row)
+            self.hk_btns[act] = btn
+        hrow = QHBoxLayout(); hrow.addStretch()
+        reset = QPushButton("Reset hotkeys to defaults"); reset.setObjectName("link")
+        reset.setCursor(Qt.PointingHandCursor); reset.clicked.connect(self._reset_hotkeys)
+        hrow.addWidget(reset); sv.addLayout(hrow)
+        self.hk_hint = QLabel("Tip: click a key button, then press any key or combo "
+                              "(e.g. F6 or Ctrl+Alt+P). Esc cancels.")
+        self.hk_hint.setWordWrap(True); self.hk_hint.setStyleSheet(f"color:{p['dim']}; font-size:11px;")
+        sv.addWidget(self.hk_hint)
 
         # ---- About ----
-        line = QFrame(); line.setFixedHeight(1); line.setStyleSheet(f"background:{BORDER};")
-        v.addWidget(line)
+        sv.addWidget(self._line())
         ab = QLabel("About"); ab.setStyleSheet("font-size:13px; font-weight:600;")
-        v.addWidget(ab)
+        sv.addWidget(ab)
         info = QLabel(f"{APP_NAME}  ·  version {APP_VERSION}\nDeveloper: {DEVELOPER}")
-        info.setStyleSheet(f"color:{TEXT}; font-size:12px;")
-        v.addWidget(info)
+        info.setStyleSheet(f"color:{p['text']}; font-size:12px;")
+        sv.addWidget(info)
         links = QHBoxLayout(); links.setSpacing(6)
         b_prof = QPushButton("GitHub profile"); b_prof.setObjectName("link")
         b_prof.setCursor(Qt.PointingHandCursor)
@@ -1329,7 +2032,7 @@ class SettingsDialog(QDialog):
         b_repo.setCursor(Qt.PointingHandCursor)
         b_repo.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(REPO_URL)))
         links.addWidget(b_prof); links.addWidget(b_repo); links.addStretch()
-        v.addLayout(links)
+        sv.addLayout(links)
         upd = QHBoxLayout(); upd.setSpacing(8)
         self.b_check = QPushButton("Check for update"); self.b_check.setObjectName("ghost")
         self.b_check.setCursor(Qt.PointingHandCursor)
@@ -1339,33 +2042,127 @@ class SettingsDialog(QDialog):
         self.b_install.setCursor(Qt.PointingHandCursor); self.b_install.hide()
         self.b_install.clicked.connect(self._download_install)
         upd.addWidget(self.b_install); upd.addStretch()
-        v.addLayout(upd)
+        sv.addLayout(upd)
         self.upd_lbl = QLabel(""); self.upd_lbl.setWordWrap(True)
-        self.upd_lbl.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        v.addWidget(self.upd_lbl)
+        self.upd_lbl.setStyleSheet(f"color:{p['dim']}; font-size:11px;")
+        sv.addWidget(self.upd_lbl)
+        sv.addStretch()
+        scroll.setWidget(host); v.addWidget(scroll, 1)
 
-        v.addStretch()
         row = QHBoxLayout(); row.addStretch()
         ok = QPushButton("Done"); ok.setObjectName("primary")
         ok.setCursor(Qt.PointingHandCursor); ok.clicked.connect(self.accept)
         row.addWidget(ok); v.addLayout(row)
         self._select(audio_setting(), save=False)
+        self._select_theme(apset["theme"], save=False)
+        self._select_size(apset["button_size"], save=False)
+        self._sync_border_color(apset["border_color"])
+
+    def _line(self):
+        line = QFrame(); line.setFixedHeight(1); line.setStyleSheet(f"background:{BORDER};")
+        return line
 
     def _select(self, key, save=True):
+        th = load_settings().get("theme", "dark")
+        p = palette(th)
         for k, (f, nm, chk) in self.opts.items():
             on = k == key
             f.setObjectName("optsel" if on else "opt")
             f.style().unpolish(f); f.style().polish(f)
             nm.setStyleSheet(f"font-size:14px; font-weight:600; background:transparent; "
-                             f"border:none; color:{ACCENT if on else TEXT};")
+                             f"border:none; color:{ACCENT if on else p['text']};")
             chk.setText("\u2713" if on else "")
-            chk.setStyleSheet(f"background:{ACCENT if on else CARD}; "
-                              f"color:{'#06130b' if on else DIM}; border-radius:12px; "
+            chk.setStyleSheet(f"background:{ACCENT if on else p['card']}; "
+                              f"color:{'#06130b' if on else p['dim']}; border-radius:10px; "
                               f"font-size:13px; font-weight:700;")
         if save:
             s = load_settings(); s["audio"] = key; save_settings(s)
             if self.on_change:
                 self.on_change(key)
+
+    # ---- appearance handlers ----
+    def _select_theme(self, key, save=True):
+        for k, (f, nm, chk) in self.theme_opts.items():
+            on = k == key
+            f.setObjectName("optsel" if on else "opt")
+            f.style().unpolish(f); f.style().polish(f)
+            chk.setText("\u2713" if on else "")
+            chk.setStyleSheet(f"background:{ACCENT if on else 'transparent'}; "
+                              f"color:{'#06130b' if on else '#8b949e'}; border-radius:10px; "
+                              f"font-size:12px; font-weight:700;")
+        if save:
+            s = load_settings(); s["theme"] = key; save_settings(s)
+            if self.on_appearance: self.on_appearance()
+
+    def _opacity_changed(self, v):
+        self.op_val.setText(f"{v}%")
+        s = load_settings(); s["bar_opacity"] = v; save_settings(s)
+        if self.on_appearance: self.on_appearance()
+
+    def _select_size(self, key, save=True):
+        for k, b in self.sz_btns.items():
+            b.setObjectName("szsel" if k == key else "sz")
+            b.style().unpolish(b); b.style().polish(b)
+        if save:
+            s = load_settings(); s["button_size"] = key; save_settings(s)
+            if self.on_appearance: self.on_appearance()
+
+    def _border_changed(self, v):
+        self.bd_val.setText(f"{v} px")
+        s = load_settings(); s["border_width"] = v; save_settings(s)
+        if self.on_appearance: self.on_appearance()
+
+    def _sync_border_color(self, color):
+        self.bd_color.setStyleSheet(f"background:{color}; border:1px solid {BORDER}; border-radius:6px;")
+
+    def _pick_border_color(self):
+        cur = appearance_setting()["border_color"]
+        c = QColorDialog.getColor(QColor(cur), self, "Phone border color")
+        if c.isValid():
+            s = load_settings(); s["border_color"] = c.name(); save_settings(s)
+            self._sync_border_color(c.name())
+            if self.on_appearance: self.on_appearance()
+
+    # ---- hotkey capture ----
+    def _start_capture(self, act):
+        self._capturing = act
+        self.hk_btns[act].setText("Press a key\u2026")
+        self.hk_hint.setText(f"Listening for a new key for \u201c{HOTKEY_LABELS[act]}\u201d — "
+                             "press any key or combo. Esc cancels.")
+        self.hk_btns[act].setFocus()
+
+    def keyPressEvent(self, e):
+        if self._capturing:
+            act = self._capturing
+            if e.key() == Qt.Key_Escape:
+                self._capturing = None
+                self.hk_btns[act].setText(hotkey_text(hotkey_settings()[act]))
+                self.hk_hint.setText("Capture cancelled.")
+                return
+            if e.key() in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta):
+                return  # wait for the actual key
+            act = self._capturing
+            self._capturing = None
+            vk = int(e.nativeVirtualKey())
+            mods = ((1 if e.modifiers() & Qt.ControlModifier else 0)
+                    | (2 if e.modifiers() & Qt.AltModifier else 0)
+                    | (4 if e.modifiers() & Qt.ShiftModifier else 0))
+            s = load_settings()
+            hks = s.get("hotkeys", {})
+            hks[act] = {"vk": vk, "mods": mods}
+            s["hotkeys"] = hks; save_settings(s)
+            self.hk_btns[act].setText(hotkey_text(hks[act]))
+            self.hk_hint.setText(f"{HOTKEY_LABELS[act]} \u2192 {hotkey_text(hks[act])} \u2713")
+            if self.on_appearance: self.on_appearance()
+            return
+        super().keyPressEvent(e)
+
+    def _reset_hotkeys(self):
+        s = load_settings(); s["hotkeys"] = dict(HOTKEY_DEFAULTS); save_settings(s)
+        for act, btn in self.hk_btns.items():
+            btn.setText(hotkey_text(HOTKEY_DEFAULTS[act]))
+        self.hk_hint.setText("Hotkeys reset to defaults (F1\u2013F5).")
+        if self.on_appearance: self.on_appearance()
 
     # ---- update checking ----
     def _check_update(self):
@@ -1442,7 +2239,10 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon())
         self.resize(900, 640)
         self.windows = {}
+        self.cards = {}
+        self.last_devices = {}
         self.last_sig = None
+        self.setStyleSheet(build_style(load_settings().get("theme", "dark")))
 
         central = QWidget(); self.setCentralWidget(central)
         v = QVBoxLayout(central); v.setContentsMargins(28, 22, 28, 18); v.setSpacing(14)
@@ -1453,12 +2253,21 @@ class MainWindow(QMainWindow):
         self.scan_lbl = QLabel("\u25cf Scanning for phones\u2026")
         self.scan_lbl.setStyleSheet(f"color:{ACCENT}; font-size:12px;")
         head.addWidget(self.scan_lbl)
+        wifi = QToolButton(); wifi.setText("\U0001F4F6"); wifi.setToolTip("Connect a phone over Wi-Fi")
+        wifi.setCursor(Qt.PointingHandCursor)
+        wifi.setStyleSheet(f"QToolButton {{ background:{CARD2}; border:1px solid {BORDER}; "
+                           f"border-radius:9px; color:{TEXT}; font-size:15px; padding:4px 9px; }} "
+                           f"QToolButton:hover {{ border-color:{ACCENT}; }}")
+        wifi.clicked.connect(self._open_wifi)
+        head.addSpacing(8); head.addWidget(wifi)
         gear = QToolButton(); gear.setText("\u2699"); gear.setToolTip("Settings")
         gear.setCursor(Qt.PointingHandCursor)
         gear.setStyleSheet(f"QToolButton {{ background:{CARD2}; border:1px solid {BORDER}; "
                            f"border-radius:9px; color:{TEXT}; font-size:15px; padding:4px 9px; }} "
                            f"QToolButton:hover {{ border-color:{ACCENT}; }}")
-        gear.clicked.connect(lambda: SettingsDialog(self, on_change=self._audio_changed).exec())
+        gear.clicked.connect(lambda: SettingsDialog(
+            self, on_change=self._audio_changed,
+            on_appearance=self._appearance_changed).exec())
         head.addSpacing(8); head.addWidget(gear)
         v.addLayout(head)
         sub = QLabel("Pick a phone to mirror and control it from this PC. Multiple phones can run at the same time.")
@@ -1479,14 +2288,21 @@ class MainWindow(QMainWindow):
         self.scan_lbl.setStyleSheet(f"color:{ACCENT if self._pulse_on else DIM}; font-size:12px;")
 
     def update_devices(self, devices):
+        self.last_devices = devices
         sig = tuple(sorted((s, i["state"], i["model"]) for s, i in devices.items()))
         open_sig = tuple(sorted(self.windows.keys()))
-        if (sig, open_sig) == self.last_sig: return
+        if (sig, open_sig) == self.last_sig:
+            # same layout: refresh battery readouts in place (no card rebuild)
+            for s, card in self.cards.items():
+                i = devices.get(s)
+                if i: card.set_battery(i.get("battery"), i.get("charging", False))
+            return
         self.last_sig = (sig, open_sig)
         while self.grid.count():
             item = self.grid.takeAt(0)
             w = item.widget()
             if w: w.deleteLater()
+        self.cards = {}
         if not devices:
             self.grid.addWidget(SetupGuide(), 0, 0)
             self.scan_lbl.setText("\u25cf Scanning for phones\u2026")
@@ -1495,8 +2311,26 @@ class MainWindow(QMainWindow):
         self.scan_lbl.setText(f"\u25cf {n} phone{'s' if n != 1 else ''} ready \u2014 live detection on")
         for idx, (serial, info) in enumerate(sorted(devices.items())):
             card = DeviceCard(serial, info, self.open_mirror, serial in self.windows,
-                              self.stop_mirror)
+                              self.stop_mirror, self._wifi_disconnect)
             self.grid.addWidget(card, idx // 3, idx % 3)
+            self.cards[serial] = card
+
+    def _open_wifi(self):
+        WifiDialog(self, getattr(self, "last_devices", {})).exec()
+
+    def _wifi_disconnect(self, serial):
+        def work():
+            wifi_disconnect(serial)
+        POOL.start(Job(work))
+
+    def _appearance_changed(self):
+        # re-theme the picker and apply appearance/hotkeys to every open mirror
+        self.setStyleSheet(build_style(load_settings().get("theme", "dark")))
+        for w in list(self.windows.values()):
+            w.apply_appearance()
+        self.last_sig = None  # rebuild cards so their colors follow the theme
+        if getattr(self, "last_devices", None) is not None:
+            self.update_devices(self.last_devices)
 
     def open_mirror(self, serial, info):
         if serial in self.windows:
@@ -1562,7 +2396,7 @@ def main():
     if "--selftest" in sys.argv:
         selftest(); return
     app = QApplication(sys.argv)
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(build_style(load_settings().get("theme", "dark")))
     app.setWindowIcon(app_icon())
     w = MainWindow(); w.show()
     sys.exit(app.exec())
