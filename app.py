@@ -10,10 +10,10 @@ from PySide6.QtGui import (QPainter, QColor, QPen, QFont, QIcon, QPixmap, QBrush
 from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QLabel, QPushButton,
                                QToolButton, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QScrollArea, QFrame, QSizePolicy, QDialog, QSlider,
-                               QComboBox, QLineEdit, QColorDialog, QFileDialog)
+                               QComboBox, QLineEdit, QColorDialog, QFileDialog, QInputDialog)
 
 APP_NAME = "PhoneMirror"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 DEVELOPER = "Shishir"
 GITHUB_OWNER = "Shishir-ip"
 GITHUB_REPO = "PhoneMirror"
@@ -99,7 +99,8 @@ BASE = base_dir()
 ADB = os.path.join(BASE, "adb.exe")
 SCRCPY = os.path.join(BASE, "scrcpy.exe")
 
-ACCENT = "#3ddc84"
+ACCENT_DEFAULT = "#3ddc84"
+ACCENT = ACCENT_DEFAULT
 BG = "#0e1116"
 CARD = "#161b22"
 CARD2 = "#1d242e"
@@ -154,6 +155,13 @@ QSlider::handle:horizontal {{ background: {ACCENT}; width: 16px; margin: -6px 0;
 STYLE = build_style("dark")
 
 # ---------------- appearance / hotkey settings helpers ----------------
+def accent_color():
+    return load_settings().get("accent", ACCENT_DEFAULT)
+
+def apply_accent():
+    global ACCENT
+    ACCENT = accent_color()
+
 def appearance_setting():
     s = load_settings()
     return {
@@ -161,8 +169,28 @@ def appearance_setting():
         "opacity": max(40, min(100, int(s.get("bar_opacity", 100)))),
         "button_size": s.get("button_size", "medium"),
         "border_width": max(0, min(8, int(s.get("border_width", 0)))),
-        "border_color": s.get("border_color", ACCENT),
+        "border_color": s.get("border_color", accent_color()),
+        "accent": s.get("accent", ACCENT_DEFAULT),
+        "bar_side": s.get("bar_side", "right"),
+        "corner_radius": max(0, min(30, int(s.get("corner_radius", 12)))),
     }
+
+# ---------------- device nicknames ----------------
+def nickname(serial):
+    return load_settings().get("nicknames", {}).get(serial, "")
+
+def set_nickname(serial, name):
+    s = load_settings()
+    nn = s.get("nicknames", {})
+    if name.strip():
+        nn[serial] = name.strip()
+    else:
+        nn.pop(serial, None)
+    s["nicknames"] = nn
+    save_settings(s)
+
+def display_name(serial, info):
+    return nickname(serial) or (info.get("model") or serial)
 
 HOTKEY_ACTIONS = ("power", "volup", "voldown", "rotate", "screen")
 HOTKEY_LABELS = {"power": "Power / wake", "volup": "Volume up", "voldown": "Volume down",
@@ -251,6 +279,31 @@ def wifi_pair(hostport, code):
 def wifi_disconnect(hostport):
     return adb("disconnect", hostport, timeout=8).strip()
 
+def wifi_mdns_services():
+    """Auto-discover wireless-debugging phones on the LAN via adb mDNS.
+    Returns a list of (service_name, hostport) for connectable adb services."""
+    out = adb("mdns", "services", timeout=8)
+    found = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith("list of"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        name, hostport = parts[0], parts[-1]
+        # only adb connect services (not pairing-only _adb-tls-pairing)
+        if "_adb-tls-connect" in name or re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", hostport):
+            if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", hostport):
+                label = name.split("._")[0] if "._" in name else name
+                found.append((label, hostport))
+    # de-dup by hostport, keep first label
+    seen, uniq = set(), []
+    for label, hp in found:
+        if hp not in seen:
+            seen.add(hp); uniq.append((label, hp))
+    return uniq
+
 def battery_info(serial):
     """(level 0-100 or None, charging bool) from dumpsys battery."""
     out = adb("shell", "dumpsys", "battery", serial=serial, timeout=5)
@@ -330,7 +383,8 @@ def download_file(url, dest, progress=None):
                     progress(done, total)
     return dest
 
-def phone_pixmap(w, h, color=ACCENT):
+def phone_pixmap(w, h, color=None):
+    color = color or ACCENT
     pm = QPixmap(w, h); pm.fill(Qt.transparent)
     p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
     pen = QPen(QColor(color)); pen.setWidthF(max(2.0, w * 0.045))
@@ -564,11 +618,14 @@ class PhoneWindow(QObject):
     scrcpy geometry is only touched after its renderer is ready, and never
     reparented - both of those crash scrcpy."""
 
-    def __init__(self, serial, info, on_closed):
+    def __init__(self, serial, info, on_closed, mode="mirror"):
         super().__init__()
         self.serial = serial
         self.info = info
         self.on_closed = on_closed
+        self.mode = mode            # "mirror" = phone screen; "dex" = virtual tablet display
+        # window registry key: one phone can run a mirror AND a DeX window at once
+        self._key = serial if mode == "mirror" else serial + "::dex"
         self.hwnd = None
         self.proc = None
         self.closing = False
@@ -592,9 +649,11 @@ class PhoneWindow(QObject):
         self._hotkeys = hotkey_settings()
         self._kb_hook = None
         self._kb_cb = None
+        self._vd_id = None          # virtual-display id (DeX), parsed from scrcpy output
         self._t_launch = time.time()
         self.title = f"PhoneMirror_{serial}_{os.getpid()}"
-        self.model = info.get("model") or serial
+        self.model = display_name(serial, info)
+        self.label = ("DeX · " if mode == "dex" else "") + self.model
         # audio routing: "phone" (default) keeps sound on the phone; "pc"
         # forwards it to this PC (scrcpy audio, needs Android 11+)
         self.audio_mode = audio_setting()
@@ -608,16 +667,27 @@ class PhoneWindow(QObject):
                                    serial=serial, timeout=5).strip() or 0)
             except ValueError:
                 self.sdk = 0
-        self.aspect = self._screen_aspect()
+        # DeX uses a fixed landscape tablet virtual display; mirror follows the
+        # phone's real screen ratio.
+        self.aspect = (1600 / 1000) if mode == "dex" else self._screen_aspect()
 
         scr = QApplication.primaryScreen().availableGeometry()
-        h = min(860, scr.height() - 100)
-        w = int(h * self.aspect)
-        if w > scr.width() - 60:
-            w = scr.width() - 60; h = int(w / self.aspect)
+        if mode == "dex":
+            w = min(1040, scr.width() - 120)
+            h = int(w / self.aspect)
+            if h > scr.height() - 120:
+                h = scr.height() - 120; w = int(h * self.aspect)
+        else:
+            h = min(860, scr.height() - 100)
+            w = int(h * self.aspect)
+            if w > scr.width() - 60:
+                w = scr.width() - 60; h = int(w / self.aspect)
         self._geo = QRect(scr.x() + (scr.width() - w) // 2,
                           scr.y() + (scr.height() - h) // 2 + 16, w, h)
         self._normal_geo = QRect(self._geo)
+        ap0 = appearance_setting()
+        self._bar_side = ap0["bar_side"]
+        self._corner_pct = ap0["corner_radius"]
 
         # window controls bar - floats OUTSIDE the top edge, expanded by the arrow tab
         self.topbar = self._tool()
@@ -632,7 +702,7 @@ class PhoneWindow(QObject):
         pl = QHBoxLayout(self.topbar); pl.setContentsMargins(6, 2, 6, 2); pl.setSpacing(2)
         b_collapse = QToolButton(); b_collapse.setText("\u2303"); b_collapse.setToolTip("Hide window controls")
         b_collapse.setCursor(Qt.PointingHandCursor); b_collapse.clicked.connect(self.toggle_top); pl.addWidget(b_collapse)
-        pl.addWidget(QLabel(self.model))
+        pl.addWidget(QLabel(self.label))
         pl.addSpacing(4)
         b_full = QToolButton(); b_full.setText("\u26f6"); b_full.setToolTip("Fullscreen (click again to exit)")
         b_full.setCursor(Qt.PointingHandCursor); b_full.clicked.connect(self.toggle_full); pl.addWidget(b_full)
@@ -642,7 +712,6 @@ class PhoneWindow(QObject):
         b_close.setCursor(Qt.PointingHandCursor); b_close.clicked.connect(self.close); pl.addWidget(b_close)
         self.topbar.setFixedHeight(30)
         self.topbar.setFixedWidth(self.topbar.sizeHint().width())
-        round_hwnd(int(self.topbar.winId()), self.topbar.width(), self.topbar.height(), 30)
         self.topbar.mousePressEvent = self._drag_press
         self.topbar.mouseMoveEvent = self._drag_move
         self.topbar.mouseReleaseEvent = lambda e: setattr(self, "_drag", None)
@@ -664,7 +733,6 @@ class PhoneWindow(QObject):
         self.toparrow.mouseMoveEvent = self._drag_move
         self.toparrow.mouseReleaseEvent = self._toparrow_release
         self.toparrow.setCursor(Qt.SizeAllCursor)
-        round_hwnd(int(self.toparrow.winId()), 64, 22, 22)
         self.toparrow.hide()
 
         # fullscreen caption buttons - Windows-style, top-right of the screen
@@ -686,7 +754,6 @@ class PhoneWindow(QObject):
         c_close.setCursor(Qt.PointingHandCursor); c_close.clicked.connect(self.close); cl.addWidget(c_close)
         self.caption.setFixedHeight(32)
         self.caption.setFixedWidth(self.caption.sizeHint().width())
-        round_hwnd(int(self.caption.winId()), self.caption.width(), self.caption.height(), 20)
         self.caption.hide()
 
         # slim hardware button bar - floats outside the phone, sidebar in fullscreen
@@ -708,15 +775,23 @@ class PhoneWindow(QObject):
         self._hw(bl, "\u23fb", "Power / wake screen", self.act_power, "#ff6b6b")
         self._hw(bl, "+", "Volume up", lambda: self.key(24))
         self._hw(bl, "\u2212", "Volume down", lambda: self.key(25))
-        self._hw(bl, "\u25c1", "Back", lambda: self.key(4))
-        self._hw(bl, "\u25cb", "Home", lambda: self.key(3))
-        self._hw(bl, "\u25a1", "Recent apps", lambda: self.key(187))
-        self._hw(bl, "\u27f3", "Rotate screen", self.act_rotate)
+        self._hw(bl, "\u25c1", "Back", lambda: self.nav(4))
+        self._hw(bl, "\u25cb", "Home", lambda: self.nav(3))
+        self._hw(bl, "\u25a1", "Recent apps", lambda: self.nav(187))
+        self.b_rotate = self._hw(bl, "\u27f3", "Rotate screen", self.act_rotate)
+        if self.mode == "dex":
+            # the virtual tablet display is fixed landscape; rotating the phone
+            # screen doesn't apply, so hide the rotate control in DeX mode
+            self.b_rotate.hide()
         self.b_screen = QToolButton(); self.b_screen.setFixedSize(36, 36)
         self.b_screen.setCursor(Qt.PointingHandCursor)
         self.b_screen.clicked.connect(self.act_screen)
         bl.addWidget(self.b_screen, 0, Qt.AlignHCenter)
         self._sync_screen_btn()
+        if self.mode == "dex":
+            # screen-off toggles the phone's physical panel; in DeX the phone is
+            # left free for other tasks, so this control doesn't apply here
+            self.b_screen.hide()
         self.b_audio = QToolButton(); self.b_audio.setFixedSize(36, 36)
         self.b_audio.setCursor(Qt.PointingHandCursor)
         self.b_audio.clicked.connect(self.act_audio)
@@ -731,7 +806,6 @@ class PhoneWindow(QObject):
         self.bar.layout().activate()
         self.bar.setFixedWidth(52)
         self.bar.setFixedHeight(self.bar.sizeHint().height())
-        round_hwnd(int(self.bar.winId()), self.bar.width(), self.bar.height(), 40)
         self.bar.hide()
 
         # status pill
@@ -784,7 +858,6 @@ class PhoneWindow(QObject):
         self.arrow_lbl.setStyleSheet(f"color: {TEXT}; font-size: 18px; background: transparent; border: none;")
         self.arrow_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.arrow.mousePressEvent = lambda e: self.toggle_bar()
-        round_hwnd(int(self.arrow.winId()), 22, 64, 22)
         self.arrow.hide()
 
         # black backdrop used only in fullscreen (behind the phone screen)
@@ -802,7 +875,9 @@ class PhoneWindow(QObject):
         self.t_place = QTimer(self); self.t_place.timeout.connect(self._place); self.t_place.start(150)
         self.t_tick = QTimer(self); self.t_tick.timeout.connect(self._tick); self.t_tick.start(300)
         self.t_alive = QTimer(self); self.t_alive.timeout.connect(self._alive); self.t_alive.start(800)
-        self.t_orient = QTimer(self); self.t_orient.timeout.connect(self._poll_orient); self.t_orient.start(1200)
+        self.t_orient = QTimer(self); self.t_orient.timeout.connect(self._poll_orient)
+        if self.mode != "dex":
+            self.t_orient.start(1200)
 
     # ---- scrcpy lifecycle ----
     def _launch(self):
@@ -814,6 +889,17 @@ class PhoneWindow(QObject):
         self._t_launch = time.time()
         args = [SCRCPY, "-s", self.serial, f"--window-title={self.title}", "--stay-awake",
                 "--window-borderless", "--window-x=-32000", "--window-y=-32000"]
+        if self.mode == "dex":
+            # a second, invisible tablet display inside the phone. A real Android
+            # launcher (home + wallpaper + app drawer) auto-starts on it, apps run
+            # there in landscape tablet layout, and the phone's own screen stays free.
+            args.append("--new-display=1600x1000/240")
+            # let apps fill the wide tablet screen even if they declare a fixed
+            # phone orientation; the phone's own setting is restored on close.
+            self._orig_fr = adb("shell", "settings", "get", "global",
+                                "force_resizable_activities", serial=self.serial, timeout=4).strip()
+            adb("shell", "settings", "put", "global", "force_resizable_activities", "1",
+                serial=self.serial, timeout=4)
         # phone mode: no audio forwarding, sound stays on the phone.
         # pc mode: scrcpy forwards audio to this PC (Android 11+ only;
         # older devices fall back to phone audio with a notice).
@@ -833,6 +919,10 @@ class PhoneWindow(QObject):
                 for line in proc.stdout:
                     if b"Texture (" in line or b"OpenGL" in line:
                         self._ready_at = time.time()
+                    if self.mode == "dex" and b"New display:" in line:
+                        m = re.search(rb"\(id=(\d+)\)", line)
+                        if m:
+                            self._vd_id = m.group(1).decode()
             except Exception:
                 pass
         threading.Thread(target=_reader, daemon=True).start()
@@ -919,13 +1009,21 @@ class PhoneWindow(QObject):
         if self.rotated:
             adb("shell", "wm", "set-user-rotation", "free", serial=self.serial)
             adb("shell", "wm", "set-fix-to-user-rotation", "disabled", serial=self.serial)
+        if self.mode == "dex" and getattr(self, "_orig_fr", None) is not None:
+            # restore the phone's own resizable-apps setting (keep the phone normal)
+            if self._orig_fr in ("", "null"):
+                adb("shell", "settings", "delete", "global", "force_resizable_activities",
+                    serial=self.serial, timeout=4)
+            else:
+                adb("shell", "settings", "put", "global", "force_resizable_activities",
+                    self._orig_fr, serial=self.serial, timeout=4)
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try: self.proc.wait(timeout=2)
             except Exception: self.proc.kill()
         try: self._log.close()
         except Exception: pass
-        self.on_closed(self.serial)
+        self.on_closed(self._key)
 
     def _screen_aspect(self):
         out = adb("shell", "dumpsys", "window", "displays", serial=self.serial, timeout=5)
@@ -947,6 +1045,7 @@ class PhoneWindow(QObject):
         b.clicked.connect(lambda: POOL.start(Job(fn)))
         layout.addWidget(b, 0, Qt.AlignHCenter)
         self._hw_list.append(b)
+        return b
 
     def _find(self):
         if self.closing: return
@@ -961,7 +1060,7 @@ class PhoneWindow(QObject):
             if time.time() - self._t_launch < 8: return
         elif time.time() - self._ready_at < 0.8: return
         self.t_place.stop()
-        U32.SetWindowTextW(self.hwnd, self.model)
+        U32.SetWindowTextW(self.hwnd, self.label)
         self._placed = True
         self._own_overlays()
         self._register_drop()
@@ -1024,10 +1123,15 @@ class PhoneWindow(QObject):
         h.update()
         ay = g.y() + (g.height() - self.arrow.height()) // 2
         ay = max(scr.top() + 4, min(ay, scr.bottom() - self.arrow.height() - 4))
-        # arrow + button bar stay OUTSIDE the phone's right edge in every mode
-        ax = g.right() + 2
-        if ax + self.arrow.width() > scr.right():
-            ax = g.right() - self.arrow.width() - 2
+        # arrow + button bar float OUTSIDE the phone, on the user-chosen side
+        if self._bar_side == "left":
+            ax = g.x() - self.arrow.width() - 2
+            if ax < scr.left():
+                ax = g.x() + 2
+        else:
+            ax = g.right() + 2
+            if ax + self.arrow.width() > scr.right():
+                ax = g.right() - self.arrow.width() - 2
         self.arrow.move(ax, ay)
         if self._full:
             s = QApplication.primaryScreen().geometry()
@@ -1041,9 +1145,14 @@ class PhoneWindow(QObject):
         if not self._bar_on: return
         scr = QApplication.primaryScreen().availableGeometry()
         g = self._geo
-        x = self.arrow.x() + self.arrow.width() + 6
-        if x + self.bar.width() > scr.right() - 4:
-            x = scr.right() - self.bar.width() - 4
+        if self._bar_side == "left":
+            x = self.arrow.x() - self.bar.width() - 6
+            if x < scr.left() + 4:
+                x = scr.left() + 4
+        else:
+            x = self.arrow.x() + self.arrow.width() + 6
+            if x + self.bar.width() > scr.right() - 4:
+                x = scr.right() - self.bar.width() - 4
         y = g.y() + max(44, (g.height() - self.bar.height()) // 2)
         y = max(scr.top() + 4, min(y, scr.bottom() - self.bar.height() - 4))
         self.bar.move(x, y)
@@ -1138,7 +1247,6 @@ class PhoneWindow(QObject):
         self.status.setStyleSheet(f"background: #151b23; color: {color}; "
                                   f"font-size: 12px; padding: 6px 14px; border-radius: 13px;")
         self.status.adjustSize()
-        round_hwnd(int(self.status.winId()), self.status.width(), self.status.height(), 26)
         self._sync_overlays()
 
     # ---- interaction ----
@@ -1163,15 +1271,22 @@ class PhoneWindow(QObject):
         self._top_on = not self._top_on
         self._sync_overlays()
 
+    def _sync_arrow_glyph(self):
+        # arrow points toward where the bar will slide out; flips when expanded
+        if self._bar_side == "left":
+            self.arrow_lbl.setText("\u203a" if self._bar_on else "\u2039")
+        else:
+            self.arrow_lbl.setText("\u2039" if self._bar_on else "\u203a")
+
     def toggle_bar(self):
         self._bar_on = not self._bar_on
-        self.arrow_lbl.setText("\u2039" if self._bar_on else "\u203a")
+        self._sync_arrow_glyph()
         if not self._bar_on:
             self.bar.hide(); return
         self._place_bar()
-        round_hwnd(int(self.bar.winId()), self.bar.width(), self.bar.height(), 40)
         target = self.bar.pos()
-        self.bar.move(target.x() + 24, target.y())
+        off = -24 if self._bar_side == "left" else 24
+        self.bar.move(target.x() + off, target.y())
         self.bar.show()
         a = QPropertyAnimation(self.bar, b"pos", self)
         a.setDuration(170); a.setStartValue(self.bar.pos()); a.setEndValue(target)
@@ -1328,8 +1443,10 @@ class PhoneWindow(QObject):
         POOL.start(Job(work))
 
     def _radius(self):
-        # iPhone-style rounded corners, scaled with the window width
-        return max(24, int(self._geo.width() * 0.12))
+        # rounded corners scaled with the window width; user-adjustable roundness
+        # (Settings -> Appearance -> Corner roundness, 0 = sharp, default 12%)
+        pct = getattr(self, "_corner_pct", 12)
+        return int(self._geo.width() * pct / 100)
 
     def _fit_size(self, w, h):
         # keep the aspect exact, bound the long edge to a sane min/max
@@ -1387,6 +1504,13 @@ class PhoneWindow(QObject):
     # ---- hardware actions ----
     def key(self, code):
         adb("shell", "input", "keyevent", str(code), serial=self.serial)
+    def nav(self, code):
+        # Back / Home / Recents: in DeX mode these must go to the virtual tablet
+        # display, not the phone's own screen (which the user is free to use).
+        if self.mode == "dex" and self._vd_id:
+            adb("shell", "input", "-d", self._vd_id, "keyevent", str(code), serial=self.serial)
+        else:
+            self.key(code)
     def act_power(self):
         out = adb("shell", "dumpsys", "power", serial=self.serial)
         awake = "mWakefulness=Awake" in out
@@ -1611,6 +1735,8 @@ class PhoneWindow(QObject):
 
     def apply_appearance(self):
         ap = appearance_setting()
+        self._bar_side = ap["bar_side"]
+        self._corner_pct = ap["corner_radius"]
         self._style_overlays()
         px = {"small": 30, "medium": 36, "large": 44}[ap["button_size"]]
         for b in self._hw_buttons:
@@ -1618,30 +1744,37 @@ class PhoneWindow(QObject):
         self.bar.layout().activate()
         self.bar.setFixedWidth(px + 16)
         self.bar.setFixedHeight(self.bar.sizeHint().height())
-        round_hwnd(int(self.bar.winId()), self.bar.width(), self.bar.height(), 40)
         self.border_frame.width_px = ap["border_width"]
         self.border_frame.color = ap["border_color"]
         self.border_frame.update()
+        self._sync_arrow_glyph()
         self.apply_hotkeys()
+        self._apply()
         self._sync_overlays()
 
 # ---------------- device card ----------------
 class DeviceCard(QFrame):
-    def __init__(self, serial, info, open_fn, is_open, stop_fn=None, disconnect_fn=None):
+    def __init__(self, serial, info, open_fn, open_modes, stop_fn=None,
+                 disconnect_fn=None, rename_fn=None):
         super().__init__()
         self.serial = serial
         self.setObjectName("card")
         wireless = info.get("wireless", False)
-        h = 348 if not is_open else 390
-        if wireless and state_ok(info): h += 40
+        open_modes = open_modes or set()
+        h = 372
+        if open_modes: h += 40
+        if wireless and state_ok(info): h += 38
         self.setFixedSize(230, h)
-        v = QVBoxLayout(self); v.setContentsMargins(18, 18, 18, 16); v.setSpacing(5)
-        icon = QLabel(); icon.setPixmap(phone_pixmap(60, 80)); icon.setAlignment(Qt.AlignCenter)
+        v = QVBoxLayout(self); v.setContentsMargins(18, 16, 18, 14); v.setSpacing(5)
+        icon = QLabel(); icon.setPixmap(phone_pixmap(56, 74)); icon.setAlignment(Qt.AlignCenter)
         v.addWidget(icon)
         state = info["state"]
-        model = info.get("model") or serial
-        name = QLabel(model); name.setAlignment(Qt.AlignCenter)
+        name = QLabel(display_name(serial, info)); name.setAlignment(Qt.AlignCenter)
         name.setStyleSheet("font-size:16px; font-weight:600;"); name.setWordWrap(True)
+        if rename_fn and state == "device":
+            name.setToolTip("Double-click to rename this device")
+            name.setCursor(Qt.PointingHandCursor)
+            name.mouseDoubleClickEvent = lambda e: rename_fn(serial)
         v.addWidget(name)
         sub = info.get("brand", "")
         if info.get("android"): sub += f"  \u2022  Android {info['android']}"
@@ -1665,15 +1798,24 @@ class DeviceCard(QFrame):
             pill = QLabel(f"\u25cf {state.capitalize()} \u2014 reconnect cable")
             pill.setStyleSheet("color:#ff6b6b; font-size:11px;"); pill.setWordWrap(True)
         pill.setAlignment(Qt.AlignCenter); v.addWidget(pill)
-        btn = QPushButton("Open mirror" if not is_open else "Focus window")
-        btn.setObjectName("primary"); btn.setEnabled(state == "device")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(lambda: open_fn(serial, info))
-        v.addWidget(btn)
-        if is_open and stop_fn:
+        # two ways to use the phone: mirror its real screen, or a private tablet desktop
+        b_mirror = QPushButton("Focus mirror" if "mirror" in open_modes else "Mirror Mode")
+        b_mirror.setObjectName("primary"); b_mirror.setEnabled(state == "device")
+        b_mirror.setCursor(Qt.PointingHandCursor)
+        b_mirror.setToolTip("Mirror the phone's actual screen \u2014 everything on the phone shows here.")
+        b_mirror.clicked.connect(lambda: open_fn(serial, info, "mirror"))
+        v.addWidget(b_mirror)
+        b_dex = QPushButton("Focus DeX" if "dex" in open_modes else "DeX mode")
+        b_dex.setObjectName("ghost"); b_dex.setEnabled(state == "device")
+        b_dex.setCursor(Qt.PointingHandCursor)
+        b_dex.setToolTip("Open a private Android tablet desktop \u2014 apps run here in tablet "
+                         "layout while your phone stays free for other tasks.")
+        b_dex.clicked.connect(lambda: open_fn(serial, info, "dex"))
+        v.addWidget(b_dex)
+        if open_modes and stop_fn:
             stop = QPushButton("Stop mirroring")
             stop.setObjectName("ghost"); stop.setCursor(Qt.PointingHandCursor)
-            stop.setToolTip("End the stream and close the phone window")
+            stop.setToolTip("End the stream and close this phone's window(s)")
             stop.clicked.connect(lambda: stop_fn(serial))
             v.addWidget(stop)
         if wireless and state == "device" and disconnect_fn:
@@ -1717,6 +1859,25 @@ class WifiDialog(QDialog):
 
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         host = QWidget(); sv = QVBoxLayout(host); sv.setContentsMargins(0, 0, 6, 0); sv.setSpacing(10)
+
+        # --- auto-discovered wireless-debugging phones (adb mDNS) ---
+        f0 = QFrame(); f0.setObjectName("sec")
+        z = QVBoxLayout(f0); z.setContentsMargins(16, 14, 16, 14); z.setSpacing(7)
+        h0row = QHBoxLayout()
+        h0 = QLabel("\U0001F50D Auto-discovered devices")
+        h0.setStyleSheet("font-weight:600; font-size:13px;"); h0row.addWidget(h0)
+        h0row.addStretch()
+        b_ref = QPushButton("Refresh"); b_ref.setObjectName("ghost")
+        b_ref.setCursor(Qt.PointingHandCursor); b_ref.clicked.connect(self._refresh_discovery)
+        h0row.addWidget(b_ref); z.addLayout(h0row)
+        d0 = QLabel("Phones with Wireless debugging turned on, on the same Wi-Fi, appear here "
+                    "automatically \u2014 tap Connect, no IP typing needed.")
+        d0.setWordWrap(True); d0.setStyleSheet(f"color:{DIM}; font-size:11px;"); z.addWidget(d0)
+        self.disc_box = QVBoxLayout(); self.disc_box.setSpacing(6)
+        z.addLayout(self.disc_box)
+        self.disc_hint = QLabel("Scanning\u2026"); self.disc_hint.setStyleSheet(f"color:{DIM}; font-size:11px;")
+        z.addWidget(self.disc_hint)
+        sv.addWidget(f0)
 
         # --- method 1: quick connect via USB ---
         f1 = QFrame(); f1.setObjectName("sec")
@@ -1783,6 +1944,7 @@ class WifiDialog(QDialog):
         ok = QPushButton("Done"); ok.setObjectName("primary")
         ok.setCursor(Qt.PointingHandCursor); ok.clicked.connect(self.accept)
         row.addWidget(ok); v.addLayout(row)
+        QTimer.singleShot(150, self, self._refresh_discovery)
 
     def _say(self, msg, ok=True):
         self.result.setStyleSheet(f"color:{ACCENT if ok else '#f0b429'}; font-size:12px;")
@@ -1839,6 +2001,54 @@ class WifiDialog(QDialog):
             QTimer.singleShot(0, self, lambda: self._say(
                 f"Connected to {host} \u2713 — it now appears in the device list." if ok
                 else f"Couldn't connect: {out}. Check the IP/port and that both devices are on the same Wi-Fi.", ok))
+        POOL.start(Job(work))
+
+    # ---- auto-discovery (adb mDNS) ----
+    def _refresh_discovery(self):
+        self.disc_hint.setText("Scanning\u2026")
+        def work():
+            try:
+                found = wifi_mdns_services()
+            except Exception:
+                found = []
+            QTimer.singleShot(0, self, lambda: self._render_discovery(found))
+        POOL.start(Job(work))
+
+    def _clear_box(self, box):
+        while box.count():
+            item = box.takeAt(0)
+            w = item.widget()
+            if w: w.deleteLater()
+            elif item.layout(): self._clear_box(item.layout())
+
+    def _render_discovery(self, found):
+        self._clear_box(self.disc_box)
+        th = load_settings().get("theme", "dark"); p = palette(th)
+        if not found:
+            self.disc_hint.setText("No wireless-debugging phones found yet. Turn on Wireless debugging "
+                                   "on the phone (same Wi-Fi), then tap Refresh.")
+            return
+        self.disc_hint.setText(f"{len(found)} device{'s' if len(found) != 1 else ''} found \u2014 tap Connect.")
+        for label, hp in found:
+            row = QHBoxLayout(); row.setSpacing(8)
+            nm = QLabel(label); nm.setStyleSheet(f"font-size:12px; font-weight:600; color:{p['text']};")
+            addr = QLabel(hp); addr.setStyleSheet(f"font-size:11px; color:{p['dim']};")
+            col = QVBoxLayout(); col.setSpacing(1); col.addWidget(nm); col.addWidget(addr)
+            row.addLayout(col, 1)
+            b = QPushButton("Connect"); b.setObjectName("primary")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _, h=hp: self._disc_connect(h))
+            row.addWidget(b)
+            self.disc_box.addLayout(row)
+
+    def _disc_connect(self, hostport):
+        self._say(f"Connecting to {hostport}\u2026")
+        def work():
+            ok, out = wifi_connect(hostport)
+            QTimer.singleShot(0, self, lambda: (
+                self.conn_host.setText(hostport),
+                self._say(f"Connected to {hostport} \u2713 — it now appears in the device list." if ok
+                          else f"Couldn't connect: {out}. Make sure the phone is awake and on the same Wi-Fi.", ok)))
         POOL.start(Job(work))
 
 # ---------------- setup guide ----------------
@@ -1992,6 +2202,36 @@ class SettingsDialog(QDialog):
         bnote = QLabel("Border draws a colored ring around the phone screen (0 = off).")
         bnote.setStyleSheet(f"color:{p['dim']}; font-size:11px;"); sv.addWidget(bnote)
 
+        arow = QHBoxLayout(); arow.setSpacing(10)
+        al = QLabel("Accent color"); al.setStyleSheet("font-size:12px;")
+        arow.addWidget(al); arow.addStretch()
+        self.ac_color = QPushButton(); self.ac_color.setFixedSize(28, 22)
+        self.ac_color.setCursor(Qt.PointingHandCursor)
+        self.ac_color.setToolTip("Pick the app accent color (buttons, highlights)")
+        self.ac_color.clicked.connect(self._pick_accent)
+        arow.addWidget(self.ac_color)
+        sv.addLayout(arow)
+
+        siderow = QHBoxLayout(); siderow.setSpacing(8)
+        sidel = QLabel("Button bar side"); sidel.setStyleSheet("font-size:12px;")
+        siderow.addWidget(sidel); siderow.addStretch()
+        self.side_btns = {}
+        for key, name in (("left", "Left"), ("right", "Right")):
+            b = QPushButton(name); b.setObjectName("sz"); b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _, k=key: self._select_side(k))
+            siderow.addWidget(b); self.side_btns[key] = b
+        sv.addLayout(siderow)
+
+        crow = QHBoxLayout(); crow.setSpacing(10)
+        cl = QLabel("Corner roundness"); cl.setStyleSheet("font-size:12px;")
+        self.cr_slider = QSlider(Qt.Horizontal); self.cr_slider.setRange(0, 30)
+        self.cr_slider.setValue(apset["corner_radius"])
+        self.cr_val = QLabel(f"{apset['corner_radius']}%"); self.cr_val.setFixedWidth(40)
+        self.cr_val.setStyleSheet(f"color:{p['dim']}; font-size:12px;")
+        self.cr_slider.valueChanged.connect(self._corner_changed)
+        crow.addWidget(cl); crow.addWidget(self.cr_slider, 1); crow.addWidget(self.cr_val)
+        sv.addLayout(crow)
+
         # ---- Hotkeys ----
         sv.addWidget(self._line())
         hk = QLabel("Hotkeys — active while the mirror window is focused")
@@ -2046,6 +2286,18 @@ class SettingsDialog(QDialog):
         self.upd_lbl = QLabel(""); self.upd_lbl.setWordWrap(True)
         self.upd_lbl.setStyleSheet(f"color:{p['dim']}; font-size:11px;")
         sv.addWidget(self.upd_lbl)
+
+        # ---- Reset ----
+        sv.addWidget(self._line())
+        rrow = QHBoxLayout(); rrow.setSpacing(8)
+        rlbl = QLabel("Reset"); rlbl.setStyleSheet("font-size:13px; font-weight:600;")
+        rrow.addWidget(rlbl); rrow.addStretch()
+        self.b_reset = QPushButton("Reset all settings to defaults"); self.b_reset.setObjectName("ghost")
+        self.b_reset.setCursor(Qt.PointingHandCursor)
+        self.b_reset.setToolTip("Restore audio, appearance and hotkeys to defaults. Device nicknames are kept.")
+        self.b_reset.clicked.connect(self._reset_all)
+        rrow.addWidget(self.b_reset)
+        sv.addLayout(rrow)
         sv.addStretch()
         scroll.setWidget(host); v.addWidget(scroll, 1)
 
@@ -2057,6 +2309,8 @@ class SettingsDialog(QDialog):
         self._select_theme(apset["theme"], save=False)
         self._select_size(apset["button_size"], save=False)
         self._sync_border_color(apset["border_color"])
+        self._select_side(apset["bar_side"], save=False)
+        self._sync_accent(apset["accent"])
 
     def _line(self):
         line = QFrame(); line.setFixedHeight(1); line.setStyleSheet(f"background:{BORDER};")
@@ -2122,6 +2376,55 @@ class SettingsDialog(QDialog):
             s = load_settings(); s["border_color"] = c.name(); save_settings(s)
             self._sync_border_color(c.name())
             if self.on_appearance: self.on_appearance()
+
+    def _sync_accent(self, color):
+        self.ac_color.setStyleSheet(f"background:{color}; border:1px solid {BORDER}; border-radius:6px;")
+
+    def _pick_accent(self):
+        cur = appearance_setting()["accent"]
+        c = QColorDialog.getColor(QColor(cur), self, "Accent color")
+        if c.isValid():
+            s = load_settings(); s["accent"] = c.name(); save_settings(s)
+            apply_accent()
+            self._sync_accent(c.name())
+            if self.on_appearance: self.on_appearance()
+
+    def _select_side(self, key, save=True):
+        for k, b in self.side_btns.items():
+            b.setObjectName("szsel" if k == key else "sz")
+            b.style().unpolish(b); b.style().polish(b)
+        if save:
+            s = load_settings(); s["bar_side"] = key; save_settings(s)
+            if self.on_appearance: self.on_appearance()
+
+    def _corner_changed(self, v):
+        self.cr_val.setText(f"{v}%")
+        s = load_settings(); s["corner_radius"] = v; save_settings(s)
+        if self.on_appearance: self.on_appearance()
+
+    def _reset_all(self):
+        s = load_settings()
+        nn = s.get("nicknames", {})  # keep user nicknames
+        s.clear()
+        if nn: s["nicknames"] = nn
+        save_settings(s)
+        apply_accent()
+        ap = appearance_setting()
+        self._select(audio_setting(), save=False)
+        self._select_theme(ap["theme"], save=False)
+        self._select_size(ap["button_size"], save=False)
+        self._select_side(ap["bar_side"], save=False)
+        self._sync_border_color(ap["border_color"])
+        self._sync_accent(ap["accent"])
+        self.op_slider.setValue(ap["opacity"])
+        self.bd_slider.setValue(ap["border_width"])
+        self.cr_slider.setValue(ap["corner_radius"])
+        hks = hotkey_settings()
+        for act, btn in self.hk_btns.items():
+            btn.setText(hotkey_text(hks[act]))
+        self.hk_hint.setText("All settings restored to defaults (nicknames kept).")
+        if self.on_change: self.on_change(audio_setting())
+        if self.on_appearance: self.on_appearance()
 
     # ---- hotkey capture ----
     def _start_capture(self, act):
@@ -2310,10 +2613,25 @@ class MainWindow(QMainWindow):
         n = sum(1 for i in devices.values() if i["state"] == "device")
         self.scan_lbl.setText(f"\u25cf {n} phone{'s' if n != 1 else ''} ready \u2014 live detection on")
         for idx, (serial, info) in enumerate(sorted(devices.items())):
-            card = DeviceCard(serial, info, self.open_mirror, serial in self.windows,
-                              self.stop_mirror, self._wifi_disconnect)
+            card = DeviceCard(serial, info, self.open_mirror, self._modes_open(serial),
+                              self.stop_mirror, self._wifi_disconnect, self._rename_device)
             self.grid.addWidget(card, idx // 3, idx % 3)
             self.cards[serial] = card
+
+    def _modes_open(self, serial):
+        m = set()
+        if serial in self.windows: m.add("mirror")
+        if serial + "::dex" in self.windows: m.add("dex")
+        return m
+
+    def _rename_device(self, serial):
+        cur = nickname(serial)
+        name, ok = QInputDialog.getText(self, "Rename device",
+                                        "Nickname for this phone (leave blank to reset):", text=cur)
+        if ok:
+            set_nickname(serial, name)
+            self.last_sig = None
+            self.update_devices(self.last_devices)
 
     def _open_wifi(self):
         WifiDialog(self, getattr(self, "last_devices", {})).exec()
@@ -2325,6 +2643,7 @@ class MainWindow(QMainWindow):
 
     def _appearance_changed(self):
         # re-theme the picker and apply appearance/hotkeys to every open mirror
+        apply_accent()
         self.setStyleSheet(build_style(load_settings().get("theme", "dark")))
         for w in list(self.windows.values()):
             w.apply_appearance()
@@ -2332,25 +2651,27 @@ class MainWindow(QMainWindow):
         if getattr(self, "last_devices", None) is not None:
             self.update_devices(self.last_devices)
 
-    def open_mirror(self, serial, info):
-        if serial in self.windows:
-            w = self.windows[serial]; w.show(); w.raise_(); w.activateWindow(); return
-        w = PhoneWindow(serial, info, self._mirror_closed)
-        self.windows[serial] = w
+    def open_mirror(self, serial, info, mode="mirror"):
+        key = serial if mode == "mirror" else serial + "::dex"
+        if key in self.windows:
+            w = self.windows[key]; w.show(); w.raise_(); w.activateWindow(); return
+        w = PhoneWindow(serial, info, self._mirror_closed, mode=mode)
+        self.windows[key] = w
         w.show()
         self.last_sig = None
 
     def stop_mirror(self, serial):
-        w = self.windows.get(serial)
-        if w: w.close()
+        for key in (serial, serial + "::dex"):
+            w = self.windows.get(key)
+            if w: w.close()
 
     def _audio_changed(self, mode):
         # apply the new routing to every open mirror right away
         for w in list(self.windows.values()):
             w.set_audio_mode(mode)
 
-    def _mirror_closed(self, serial):
-        self.windows.pop(serial, None)
+    def _mirror_closed(self, key):
+        self.windows.pop(key, None)
         self.last_sig = None
 
     def closeEvent(self, e):
@@ -2395,6 +2716,7 @@ def selftest():
 def main():
     if "--selftest" in sys.argv:
         selftest(); return
+    apply_accent()
     app = QApplication(sys.argv)
     app.setStyleSheet(build_style(load_settings().get("theme", "dark")))
     app.setWindowIcon(app_icon())
